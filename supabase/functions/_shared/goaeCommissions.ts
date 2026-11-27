@@ -6,6 +6,18 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
+// ⚠ SYNCHRONIZE mit src/pages/vertrieb/Provisionen.tsx (gleiche Konstante + Stichtagsregel).
+// Ab 01.12.2026 00:00 Europe/Berlin (= 2026-11-30T23:00:00Z) entsteht keine
+// GOÄ-Abschlussprovision mehr (weder 100 € noch 250 € Sprint).
+export const GOAE_SIGNUP_ABOLISHED_FROM_ISO = "2026-11-30T23:00:00Z";
+
+export function isGoaeSignupEligible(createdAt: string | null | undefined): boolean {
+  if (!createdAt) return true;
+  const ms = Date.parse(createdAt);
+  if (Number.isNaN(ms)) return true;
+  return ms < Date.parse(GOAE_SIGNUP_ABOLISHED_FROM_ISO);
+}
+
 export async function createGoaeCommissions(params: {
   supabase: ReturnType<typeof createClient>;
   contract: any;
@@ -74,7 +86,13 @@ export async function createGoaeCommissions(params: {
   if (isAdRole) {
     // 1. Festbetrag bei Vertragsabschluss (erste Rechnung).
     //    Multi-Standort: Bonus nur einmal pro Hauptaccount, also nur auf dem Trägervertrag.
+    //    Stichtag: Abschlussdatum (contracts.created_at) >= 2026-12-01 00:00 Europe/Berlin → kein Signup-Bonus.
     if (isFirstInvoice && isCarrier) {
+      if (!isGoaeSignupEligible(contract.created_at)) {
+        console.log(
+          `[auto-invoice] commission-skip contract=${contract.id} invoice=${invoice.id} created_at=${contract.created_at} reason=signup_abolished_from_2026-12-01`,
+        );
+      } else {
       let fixedAmount = 100;
 
       const sprintEnd = new Date("2026-12-31");
@@ -159,6 +177,7 @@ export async function createGoaeCommissions(params: {
         } catch (ex) {
           console.error(`[auto-invoice] fibu_events AD signup exception:`, String(ex));
         }
+      }
       }
     }
 

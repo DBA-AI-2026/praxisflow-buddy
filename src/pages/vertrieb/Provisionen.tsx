@@ -476,6 +476,14 @@ const Provisionen = () => {
 
   // ── Vorschau: voraussichtliche Provisionen (Verträge aktiv, noch keine Rechnung, noch kein Signup-Payout) ──
   // Betragsformel und Trägerregel MÜSSEN identisch zum Motor (_shared/goaeCommissions.ts) sein.
+  // ⚠ SYNCHRONIZE mit supabase/functions/_shared/goaeCommissions.ts (gleiche Konstante + Stichtagsregel).
+  const GOAE_SIGNUP_ABOLISHED_FROM_ISO = "2026-11-30T23:00:00Z";
+  const isGoaeSignupEligible = (createdAt: string | null | undefined): boolean => {
+    if (!createdAt) return true;
+    const ms = Date.parse(createdAt);
+    if (Number.isNaN(ms)) return true;
+    return ms < Date.parse(GOAE_SIGNUP_ABOLISHED_FROM_ISO);
+  };
   const { data: previewSignups = [], isLoading: previewLoading } = useQuery({
     queryKey: ["commission-preview-signups", user?.id, isAdmin, isSalesLead, isSalesPartner],
     queryFn: async () => {
@@ -485,7 +493,7 @@ const Provisionen = () => {
       // is_in_regional_lead_team). Kein zusätzlicher Frontend-Filter nötig.
       let q = supabase
         .from("contracts")
-        .select("id, hfx_customer_number, customer_name, praxis, product_name, sales_partner_id, sales_partner_name, customer_id, start_date")
+        .select("id, hfx_customer_number, customer_name, praxis, product_name, sales_partner_id, sales_partner_name, customer_id, start_date, created_at")
         .eq("status", "aktiv")
         .not("sales_partner_id", "is", null);
       // Zusätzlicher Sicherheitsanker für sales_partner (RLS greift ohnehin).
@@ -558,6 +566,7 @@ const Provisionen = () => {
 
       return goae
         .filter((c: any) => !withInvoice.has(c.id) && !withSignup.has(c.id))
+        .filter((c: any) => isGoaeSignupEligible(c.created_at))
         .filter((c: any) => AD_ROLES.has(rolesByPartner[c.sales_partner_id] ?? ""))
         .filter((c: any) => {
           // Motor-Logik isCarrierContract(contract.id, customer_id, customers.base_fee_contract_id)
@@ -1312,8 +1321,10 @@ const Provisionen = () => {
                   Voraussichtliche Provisionen
                 </CardTitle>
                 <CardDescription>
-                  Aktive GOÄ-Verträge ohne erste Rechnung. Die Provision entsteht real erst mit der ersten Rechnung –
-                  bis dahin nur eine Live-Vorschau. Verbrauchsbonus (10 % über 24 Monate) wird hier nicht vorhergesagt.
+                  Aktive GOÄ-Verträge mit Abschluss bis 30.11.2026 ohne erste Rechnung. Die Abschlussprovision
+                  entsteht erst mit der ersten Rechnung – bis dahin nur eine Vorschau. Für Verträge ab 01.12.2026
+                  gibt es keine Abschlussprovision mehr. Die Umsatzprovision (10 % über 24 Monate) wird hier nicht
+                  vorhergesagt.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -1322,8 +1333,7 @@ const Provisionen = () => {
                 ) : previewSignups.length === 0 ? (
                   <div className="text-center py-12 text-muted-foreground">
                     <Info className="h-12 w-12 mx-auto mb-3 opacity-40" />
-                    <p className="font-medium">Keine offenen Signup-Provisionen</p>
-                    <p className="text-sm mt-1">Alle aktiven GOÄ-Verträge sind bereits abgerechnet.</p>
+                    <p className="font-medium">Keine offenen Abschlussprovisionen.</p>
                   </div>
                 ) : (
                   <Table>
@@ -1548,9 +1558,12 @@ const Provisionen = () => {
                   </CardHeader>
                   <CardContent className="space-y-3 text-sm">
                     <div className="rounded-md bg-muted/50 p-3">
-                      <p className="font-semibold">1. Festbetrag bei Vertragsabschluss</p>
+                      <p className="font-semibold">1. Abschlussprovision</p>
                       <p className="text-2xl font-bold text-primary mt-1">100 €</p>
-                      <p className="text-muted-foreground mt-1">Einmalig bei erster Rechnung</p>
+                      <p className="text-muted-foreground mt-1">
+                        einmalig bei erster Rechnung, nur für Verträge mit Abschluss bis 30.11.2026. Für Verträge ab
+                        01.12.2026 entfällt die Abschlussprovision.
+                      </p>
                     </div>
                     <div className="rounded-md bg-muted/50 p-3">
                       <p className="font-semibold">2. Verbrauchsprovision</p>
@@ -1559,10 +1572,10 @@ const Provisionen = () => {
                     </div>
                     <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/20 p-3">
                       <p className="font-semibold text-amber-800 dark:text-amber-400 flex items-center gap-1">
-                        <Award className="h-3.5 w-3.5" /> SPRINT-Bonus bis 31.12.2026
+                        <Award className="h-3.5 w-3.5" /> SPRINT-Bonus (nur Verträge mit Abschluss bis 30.11.2026)
                       </p>
                       <p className="text-amber-700 dark:text-amber-500 mt-1">
-                        Ab ≥ 25 GOÄ-Abschlüssen: Festbetrag steigt auf <strong>250 €</strong> pro Vertrag (+ 150 € Bonus)
+                        Ab ≥ 25 GOÄ-Abschlüssen steigt die Abschlussprovision auf <strong>250 €</strong> pro Vertrag.
                       </p>
                     </div>
                   </CardContent>

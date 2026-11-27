@@ -67,6 +67,26 @@ Deno.serve(async (req) => {
       const periodStart = `${periodMonthStr}-01`;
       const periodEnd = today;
 
+      // Optionale Testparameter: created_at (ISO oder YYYY-MM-DD) und usage_net_amount (Zahl >= 0).
+      // Ohne Parameter bleibt das bisherige Verhalten unverändert.
+      let overrideCreatedAt: string | undefined;
+      if (body?.created_at !== undefined && body?.created_at !== null && body?.created_at !== "") {
+        const parsed = new Date(String(body.created_at));
+        if (Number.isNaN(parsed.getTime())) {
+          return json(400, { error: `Ungültiges created_at: ${String(body.created_at)}` });
+        }
+        overrideCreatedAt = parsed.toISOString();
+      }
+
+      let usageNetAmount = 0;
+      if (body?.usage_net_amount !== undefined && body?.usage_net_amount !== null) {
+        const n = Number(body.usage_net_amount);
+        if (!Number.isFinite(n) || n < 0) {
+          return json(400, { error: `Ungültiges usage_net_amount: ${String(body.usage_net_amount)}` });
+        }
+        usageNetAmount = n;
+      }
+
       // 1. Fixture-Vertrag (Entwurf, GOÄ, ohne customer_id)
       const { data: contract, error: contractErr } = await supabase
         .from("contracts")
@@ -82,6 +102,7 @@ Deno.serve(async (req) => {
           monthly_price: 0,
           sales_partner_id: profile.user_id,
           sales_partner_name: profile.full_name,
+          ...(overrideCreatedAt ? { created_at: overrideCreatedAt } : {}),
         } as any)
         .select()
         .single();
@@ -120,10 +141,10 @@ Deno.serve(async (req) => {
         supabase,
         contract,
         invoice,
-        netAmount: 0,
+        netAmount: usageNetAmount,
         baseNetAmount: 0,
         usageChargeIds: [],
-        usageNetAmountEffective: 0,
+        usageNetAmountEffective: usageNetAmount,
         periodMonthStr,
         periodStart,
         periodEnd,
@@ -144,6 +165,8 @@ Deno.serve(async (req) => {
         contract_id: contract.id,
         invoice_id: invoice.id,
         hfx_customer_number: marker,
+        contract_created_at: contract.created_at,
+        usage_net_amount: usageNetAmount,
         sales_partner_name: profile.full_name,
         payouts: payouts ?? [],
       });
