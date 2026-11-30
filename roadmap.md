@@ -46,3 +46,11 @@
 - [x] Standort -02: 4c/4b protokolliert ohne Anbieteraufruf, Wechsel und Rückstellung über Knopf, SQL-Endzustand und Anbieter-Konten bestätigt. SQL-Zwischenzustand nicht separat abgefragt; isolierter Standortwechsel lokal getestet.
 - [ ] Hauptnummer: Abnahme offen wegen gemeinsamer Adresse mit -01; nichts bereinigt. Anbieter-Liste gelesen: ein gemeinsamer Adresseintrag mit Name HFX-I01070, kein separat identifizierbares -01-Konto.
 - [x] Publish angefordert für https://sales.hfx-honorarfuchs.de; GitHub-Sync-Status nicht durch Agent einsehbar.
+
+# Kündigungsmanagement 2a
+
+- [x] Neue Function: UTC-Enddatum, FiBu → Verlauf → Status, Fehler je Vertrag isolieren; keine weiteren Nebenwirkungen.
+- [x] 16 isolierte Handler-Tests bestanden; nur die neue Function deployed. Geschützter Live-Aufruf HTTP 200 bei 0 Treffern, keine Datenänderung; ein echter Kipp bleibt zur Verifikation offen.
+- [x] Nach Deploy verwalteten täglichen Zeitplan 12:00 UTC erstellt (Job 24); bestehende Jobs unverändert geprüft.
+- [x] Publish angefordert für https://sales.hfx-honorarfuchs.de; Code-Sicherung per Commit, GitHub-Sync nicht separat einsehbar. STOPP zur Verifikation.
+- Folgepunkt (nicht bauen): Vor dem ersten kostenpflichtigen Kündiger fehlgeschlagene Vormonatsabrechnung berücksichtigen.
