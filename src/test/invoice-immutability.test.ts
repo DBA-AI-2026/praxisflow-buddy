@@ -94,6 +94,8 @@ beforeAll(async () => {
     'drizzle/migrations/0018_invoice_immutability_and_status_trigger.sql',
     'drizzle/migrations/0019_invoice_delete_protection.sql',
     'drizzle/migrations/0020_fix_invoice_status_log_delete_guard.sql',
+    'drizzle/migrations/0021_invoice_number_gaps_0001_to_0008.sql',
+    'drizzle/migrations/0022_invoice_insert_status_log_trigger.sql',
   ]) {
     await db.exec(readFileSync(file, 'utf8'));
   }
@@ -198,6 +200,8 @@ describe('Auftrag C1 Phase 1 – SQL-Gegenproben', () => {
     expect(after).toBe(before);
 
     // TEST-HARNESS% darf gelöscht werden (inkl. Kaskade auf invoice_status_log)
+    const testLogs = await db.query(`SELECT id FROM public.invoice_status_log WHERE invoice_id = $1`, [testInv.rows[0]!.id]);
+    expect(testLogs.rows).toHaveLength(0);
     await db.query(`UPDATE public.invoices SET status = 'ohne_versand' WHERE id = $1`, [testInv.rows[0]!.id]);
     await db.query(`DELETE FROM public.invoices WHERE id = $1`, [testInv.rows[0]!.id]);
   });
@@ -207,10 +211,10 @@ describe('Auftrag C1 Phase 1 – SQL-Gegenproben', () => {
       `SELECT id FROM public.invoices WHERE invoice_number = 'RE-2026-0096'`
     )).rows[0]!;
 
-    // Gleicher Status (email_sent_at) → erlaubt, kein Log-Eintrag
+    // Gleicher Status (email_sent_at) → erlaubt, kein zusätzlicher Log-Eintrag (nur initialer Anlage-Eintrag)
     await db.query(`UPDATE public.invoices SET email_sent_at = now() WHERE id = $1`, [inv.id]);
     let logs = await db.query(`SELECT old_status, new_status FROM public.invoice_status_log WHERE invoice_id = $1`, [inv.id]);
-    expect(logs.rows).toHaveLength(0);
+    expect(logs.rows).toEqual([{ old_status: null, new_status: 'entwurf' }]);
 
     // entwurf -> versendet -> bezahlt
     await db.query(`UPDATE public.invoices SET status = 'versendet' WHERE id = $1`, [inv.id]);
@@ -221,9 +225,22 @@ describe('Auftrag C1 Phase 1 – SQL-Gegenproben', () => {
       [inv.id]
     );
     expect(logs.rows).toEqual([
+      { old_status: null, new_status: 'entwurf' },
       { old_status: 'entwurf', new_status: 'versendet' },
       { old_status: 'versendet', new_status: 'bezahlt' },
     ]);
+
+    // Direkte Anlage mit ohne_versand erzeugt ebenfalls einen Anlage-Eintrag im Statusverlauf
+    const zeroInv = (await db.query<{ id: string }>(
+      `INSERT INTO public.invoices (customer_name, customer_number, net_amount, tax_amount, gross_amount, status)
+       VALUES ('Praxis Null', 'HFX-I01070', 0, 0, 0, 'ohne_versand')
+       RETURNING id`
+    )).rows[0]!;
+    const zeroLogs = await db.query<{ old_status: string | null; new_status: string }>(
+      `SELECT old_status, new_status FROM public.invoice_status_log WHERE invoice_id = $1`,
+      [zeroInv.id]
+    );
+    expect(zeroLogs.rows).toEqual([{ old_status: null, new_status: 'ohne_versand' }]);
 
     // Protokoll und Lückenprotokoll sind unveränderbar
     await expect(

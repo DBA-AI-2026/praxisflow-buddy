@@ -209,12 +209,17 @@ ${invoice.notes ? `<p style="color:#6b7280;font-size:14px;margin-top:12px;">${in
         error: updateError.message,
       });
       return new Response(
-        JSON.stringify({ error: `Rechnungsstatus konnte nach Versand nicht aktualisiert werden: ${updateError.message}` }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        JSON.stringify({
+          success: true,
+          emailId: result.data?.id,
+          statusUpdated: false,
+          warning: "Mail versendet, Status nicht aktualisiert",
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     }
 
-    return new Response(JSON.stringify({ success: true, emailId: result.data?.id }), {
+    return new Response(JSON.stringify({ success: true, emailId: result.data?.id, statusUpdated: true }), {
       status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (error) {

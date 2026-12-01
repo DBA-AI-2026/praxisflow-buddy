@@ -445,11 +445,15 @@ export default function Rechnungen() {
         console.warn("PDF generation failed, sending without attachment:", pdfErr);
       }
 
-      const { error } = await supabase.functions.invoke("send-invoice-email", {
+      const { data, error } = await supabase.functions.invoke("send-invoice-email", {
         body: { invoiceId: invoice.id, pdfBase64 },
       });
       if (error) throw error;
-      toast({ title: "Rechnung versendet", description: `E-Mail an ${invoice.rechnungs_email} gesendet.` });
+      if (data?.warning) {
+        toast({ title: "Hinweis zum Rechnungsversand", description: data.warning, variant: "destructive" });
+      } else {
+        toast({ title: "Rechnung versendet", description: `E-Mail an ${invoice.rechnungs_email} gesendet.` });
+      }
       fetchInvoices();
       if (showDetail?.id === invoice.id) setShowDetail(null);
     } catch (e: any) {
