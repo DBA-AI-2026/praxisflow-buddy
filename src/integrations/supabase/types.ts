@@ -3238,6 +3238,10 @@ export type Database = {
               lead_id: string
             }[]
           }
+      correct_refund_date: {
+        Args: { p_invoice_id: string; p_new_date: string; p_reason: string }
+        Returns: Json
+      }
       create_agb_version: {
         Args: {
           p_file_name: string

@@ -205,6 +205,95 @@ export function ManualRefundDialog({
   );
 }
 
+interface CorrectRefundDateDialogProps {
+  invoice: {
+    id: string;
+    invoice_number: string;
+    customer_name: string;
+    refunded_at?: string | null;
+    refund_reference?: string | null;
+  } | null;
+  submitting: boolean;
+  onClose: () => void;
+  onConfirm: (invoiceId: string, newDate: string, reason: string) => void;
+}
+
+export function CorrectRefundDateDialog({
+  invoice,
+  submitting,
+  onClose,
+  onConfirm,
+}: CorrectRefundDateDialogProps) {
+  const [newDate, setNewDate] = useState("");
+  const [reason, setReason] = useState("");
+
+  useEffect(() => {
+    if (invoice) {
+      setNewDate(invoice.refunded_at ? invoice.refunded_at.slice(0, 10) : "");
+      setReason("");
+    }
+  }, [invoice?.id, invoice?.refunded_at]);
+
+  return (
+    <Dialog open={!!invoice} onOpenChange={(open) => { if (!open && !submitting) onClose(); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Erstattungsdatum berichtigen</DialogTitle>
+          <DialogDescription>
+            Berichtigt das Erstattungsdatum an Rechnung {invoice?.invoice_number}. Die Erstattungsreferenz bleibt
+            unverändert; alter Wert, neuer Wert und Grund werden im Statusverlauf protokolliert.
+          </DialogDescription>
+        </DialogHeader>
+        {invoice && (
+          <div className="space-y-4 py-2 text-sm">
+            <div className="rounded-md bg-muted/50 p-3 space-y-1">
+              <div><span className="text-muted-foreground">Kunde:</span> <strong>{invoice.customer_name}</strong></div>
+              <div>
+                <span className="text-muted-foreground">Bisheriges Datum:</span>{" "}
+                <strong>{invoice.refunded_at ? new Date(invoice.refunded_at).toLocaleDateString("de-DE") : "–"}</strong>
+              </div>
+              <div>
+                <span className="text-muted-foreground">Referenz (bleibt unverändert):</span>{" "}
+                <span>{invoice.refund_reference || "–"}</span>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="correct-refund-date">Neues Erstattungsdatum *</Label>
+              <Input
+                id="correct-refund-date"
+                type="date"
+                value={newDate}
+                onChange={(e) => setNewDate(e.target.value)}
+                disabled={submitting}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="correct-refund-reason">Grund (Pflichtfeld) *</Label>
+              <Textarea
+                id="correct-refund-reason"
+                rows={3}
+                placeholder="z. B. Datum aus Stripe-Erstattung übernommen..."
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                disabled={submitting}
+              />
+            </div>
+          </div>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={submitting}>Abbrechen</Button>
+          <Button
+            disabled={submitting || !newDate || !reason.trim() || !invoice}
+            onClick={() => invoice && onConfirm(invoice.id, newDate, reason.trim())}
+          >
+            {submitting ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Speichere…</> : "Datum berichtigen"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 interface BackfillPreviewDialogProps {
   open: boolean;
   loading: boolean;

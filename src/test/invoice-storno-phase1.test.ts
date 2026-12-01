@@ -174,6 +174,7 @@ beforeAll(async () => {
     'drizzle/migrations/0025_cancel_invoice_rpc.sql',
     'drizzle/migrations/0026_backfill_storno_documents_rpc.sql',
     'drizzle/migrations/0027_invoice_status_log_seq_and_testcluster_prefix.sql',
+    'drizzle/migrations/0028_correct_refund_date_rpc_and_guard.sql',
   ]) {
     await db.exec(readFileSync(file, 'utf8'));
   }
@@ -293,5 +294,52 @@ describe('Auftrag C2 Phase 1 – Storno-Migrationen & RPCs', () => {
     );
     expect(subStorno.rows[0]?.status).toBe('ohne_versand');
     expect(subStorno.rows[0]?.notes).toContain('Testcluster');
+  });
+
+  it('berichtigt refunded_at ausschließlich über correct_refund_date (nur Admin, Pflichtgrund, Referenz unverändert, im Statusverlauf)', async () => {
+    // Direkte Änderung von refunded_at bleibt gesperrt
+    await asUser(ADMIN);
+    await expect(
+      db.query(`UPDATE public.invoices SET refunded_at = '2026-11-10T00:00:00Z' WHERE id = '50000000-0000-0000-0000-000000000004'`)
+    ).rejects.toThrow(/Erstattungsdatum.*bereits gesetzt/);
+
+    // Nicht-Admin abgelehnt
+    await asUser(FIBU);
+    await expect(
+      db.query(`SELECT public.correct_refund_date('50000000-0000-0000-0000-000000000004', '2026-11-10', 'Testgrund')`)
+    ).rejects.toThrow(/Nur Administratoren/);
+
+    // Leerer Grund abgelehnt
+    await asUser(ADMIN);
+    await expect(
+      db.query(`SELECT public.correct_refund_date('50000000-0000-0000-0000-000000000004', '2026-11-10', '   ')`)
+    ).rejects.toThrow(/Grund/);
+
+    // Rechnung ohne gesetztes refunded_at abgelehnt
+    await expect(
+      db.query(`SELECT public.correct_refund_date('50000000-0000-0000-0000-000000000002', '2026-11-10', 'Fehlt noch')`)
+    ).rejects.toThrow(/noch kein Erstattungsdatum gesetzt/);
+
+    // Admin-Aufruf berichtigt refunded_at, lässt refund_reference unverändert und schreibt in invoice_status_log
+    const res = await db.query<{ res: any }>(
+      `SELECT public.correct_refund_date('50000000-0000-0000-0000-000000000004', '2026-11-10', 'Datum aus Stripe-Protokoll übernommen') AS res`
+    );
+    expect(res.rows[0]!.res.refund_reference).toBe('Überweisung Fibu 01.12.');
+
+    const inv = await db.query<{ refunded_date: string; refund_reference: string }>(
+      `SELECT to_char(refunded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS refunded_date, refund_reference
+       FROM public.invoices WHERE id = '50000000-0000-0000-0000-000000000004'`
+    );
+    expect(inv.rows[0]?.refunded_date).toBe('2026-11-10');
+    expect(inv.rows[0]?.refund_reference).toBe('Überweisung Fibu 01.12.');
+
+    const log = await db.query<{ source: string; note: string; changed_by: string | null }>(
+      `SELECT source, note, changed_by FROM public.invoice_status_log
+       WHERE invoice_id = '50000000-0000-0000-0000-000000000004' AND source = 'correct_refund_date'`
+    );
+    expect(log.rows).toHaveLength(1);
+    expect(log.rows[0]?.changed_by).toBe(ADMIN);
+    expect(log.rows[0]?.note).toContain('-> 2026-11-10');
+    expect(log.rows[0]?.note).toContain('Datum aus Stripe-Protokoll übernommen');
   });
 });

@@ -63,6 +63,7 @@ import {
   UserCheck,
   RotateCcw,
   Banknote,
+  Calendar,
 } from "lucide-react";
 import { generateInvoicePdf } from "@/lib/generateInvoicePdf";
 import { generateInvoicePdfV2 } from "@/lib/generateInvoicePdfV2";
@@ -77,6 +78,7 @@ import {
 import {
   BackfillPreviewDialog,
   CancelInvoiceDialog,
+  CorrectRefundDateDialog,
   ManualRefundDialog,
   type BackfillPreviewData,
 } from "@/components/rechnungen/InvoiceStornoDialogs";
@@ -220,6 +222,8 @@ export default function Rechnungen() {
   const [cancelling, setCancelling] = useState(false);
   const [manualRefundTarget, setManualRefundTarget] = useState<Invoice | null>(null);
   const [savingRefund, setSavingRefund] = useState(false);
+  const [correctRefundTarget, setCorrectRefundTarget] = useState<Invoice | null>(null);
+  const [correctingRefund, setCorrectingRefund] = useState(false);
   const [showBackfillDialog, setShowBackfillDialog] = useState(false);
   const [backfillLoading, setBackfillLoading] = useState(false);
   const [backfillExecuting, setBackfillExecuting] = useState(false);
@@ -665,6 +669,34 @@ export default function Rechnungen() {
     }
   };
 
+  const handleCorrectRefundDate = async (invoiceId: string, newDate: string, reason: string) => {
+    if (!isAdmin) return;
+    setCorrectingRefund(true);
+    try {
+      const { data, error } = await supabase.rpc("correct_refund_date", {
+        p_invoice_id: invoiceId,
+        p_new_date: newDate,
+        p_reason: reason,
+      });
+      if (error) throw error;
+      const updatedRefundedAt = (data as any)?.new_refunded_at ?? `${newDate}T00:00:00.000Z`;
+      toast({
+        title: "Erstattungsdatum berichtigt",
+        description: "Das neue Datum und der Grund wurden im Statusverlauf protokolliert.",
+      });
+      setCorrectRefundTarget(null);
+      await fetchInvoices();
+      if (showDetail?.id === invoiceId) {
+        setShowDetail((prev) => (prev ? { ...prev, refunded_at: updatedRefundedAt } : null));
+        fetchStatusLog(invoiceId);
+      }
+    } catch (e: unknown) {
+      toast({ title: "Berichtigung fehlgeschlagen", description: formatInvoiceDbError(e), variant: "destructive" });
+    } finally {
+      setCorrectingRefund(false);
+    }
+  };
+
   const handleOpenBackfillPreview = async () => {
     if (!isAdmin) return;
     setShowBackfillDialog(true);
@@ -1006,7 +1038,8 @@ export default function Rechnungen() {
                       const isStorno = inv.document_type === "stornorechnung";
                       const linkedOriginal = isStorno && inv.cancels_invoice_id ? invoiceById.get(inv.cancels_invoice_id) : undefined;
                       const linkedStorno = !isStorno ? stornoByOriginalId.get(inv.id) : undefined;
-                      const isOpenRefund = !isStorno && inv.status === "storniert" && !inv.refunded_at && paidInvoiceIds.has(inv.id);
+                      const isMissingRefundDate = !isStorno && Boolean(inv.refund_reference) && !inv.refunded_at;
+                      const isOpenRefund = !isStorno && inv.status === "storniert" && !inv.refunded_at && !inv.refund_reference && paidInvoiceIds.has(inv.id);
                       return (
                         <TableRow key={inv.id}>
                           <TableCell className="font-mono font-medium">
@@ -1041,6 +1074,11 @@ export default function Rechnungen() {
                               {isOpenRefund && (
                                 <Badge variant="destructive" className="text-[10px]">
                                   Erstattung offen, per Überweisung nötig
+                                </Badge>
+                              )}
+                              {isMissingRefundDate && (
+                                <Badge variant="secondary" className="text-[10px]">
+                                  Erstattungsdatum prüfen
                                 </Badge>
                               )}
                             </div>
@@ -1342,7 +1380,11 @@ export default function Rechnungen() {
                             <TableCell>{new Date(inv.invoice_date).toLocaleDateString("de-DE")}</TableCell>
                             <TableCell className="text-right font-medium">{Number(inv.gross_amount).toFixed(2)} €</TableCell>
                             <TableCell>
-                              <Badge variant="destructive" className="text-xs">Erstattung offen, per Überweisung nötig</Badge>
+                              {inv.refund_reference ? (
+                                <Badge variant="secondary" className="text-xs">Erstattungsdatum prüfen</Badge>
+                              ) : (
+                                <Badge variant="destructive" className="text-xs">Erstattung offen, per Überweisung nötig</Badge>
+                              )}
                             </TableCell>
                             {isAdmin && (
                               <TableCell className="text-right">
@@ -1605,7 +1647,14 @@ export default function Rechnungen() {
                     <Badge variant="outline">Stornorechnung</Badge>
                   )}
                   {showDetail.status === "storniert" && showDetail.document_type !== "stornorechnung" && !showDetail.refunded_at && paidInvoiceIds.has(showDetail.id) && (
-                    <Badge variant="destructive">Erstattung offen, per Überweisung nötig</Badge>
+                    showDetail.refund_reference ? (
+                      <Badge variant="secondary">Erstattungsdatum prüfen</Badge>
+                    ) : (
+                      <Badge variant="destructive">Erstattung offen, per Überweisung nötig</Badge>
+                    )
+                  )}
+                  {showDetail.document_type !== "stornorechnung" && Boolean(showDetail.refund_reference) && !showDetail.refunded_at && !(showDetail.status === "storniert" && paidInvoiceIds.has(showDetail.id)) && (
+                    <Badge variant="secondary">Erstattungsdatum prüfen</Badge>
                   )}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
@@ -1643,6 +1692,17 @@ export default function Rechnungen() {
                       Erstattung außerhalb von Stripe vermerken
                     </Button>
                   )}
+                  {isAdmin && showDetail.document_type !== "stornorechnung" && Boolean(showDetail.refunded_at) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setCorrectRefundTarget(showDetail)}
+                      className="gap-1.5"
+                    >
+                      <Calendar className="h-4 w-4" />
+                      Erstattungsdatum berichtigen
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -1650,7 +1710,7 @@ export default function Rechnungen() {
               {(() => {
                 const linkedOrig = showDetail.cancels_invoice_id ? invoiceById.get(showDetail.cancels_invoice_id) : undefined;
                 const linkedStorno = showDetail.document_type !== "stornorechnung" ? stornoByOriginalId.get(showDetail.id) : undefined;
-                if (!linkedOrig && !linkedStorno && !showDetail.storno_reason && !showDetail.refunded_at) return null;
+                if (!linkedOrig && !linkedStorno && !showDetail.storno_reason && !showDetail.refunded_at && !showDetail.refund_reference) return null;
                 return (
                   <div className="rounded-md border bg-muted/30 p-3 text-sm space-y-1.5">
                     {linkedOrig && (
@@ -1679,6 +1739,12 @@ export default function Rechnungen() {
                       <div>
                         <span className="text-muted-foreground">Erstattung vermerkt am {new Date(showDetail.refunded_at).toLocaleDateString("de-DE")}: </span>
                         <span>{showDetail.refund_reference || "–"}</span>
+                      </div>
+                    )}
+                    {!showDetail.refunded_at && showDetail.refund_reference && (
+                      <div>
+                        <span className="text-muted-foreground">Erstattungsdatum prüfen: </span>
+                        <span>{showDetail.refund_reference}</span>
                       </div>
                     )}
                   </div>
@@ -1886,6 +1952,12 @@ export default function Rechnungen() {
         submitting={savingRefund}
         onClose={() => setManualRefundTarget(null)}
         onConfirm={handleRecordManualRefund}
+      />
+      <CorrectRefundDateDialog
+        invoice={isAdmin ? correctRefundTarget : null}
+        submitting={correctingRefund}
+        onClose={() => setCorrectRefundTarget(null)}
+        onConfirm={handleCorrectRefundDate}
       />
       <BackfillPreviewDialog
         open={isAdmin && showBackfillDialog}

@@ -665,30 +665,67 @@ Deno.serve(async (req) => {
             refundedAt: existingInv.refunded_at,
           });
         } else {
-          const firstRefund = charge.refunds?.data?.[0] ?? null;
-          const refundedAtIso = firstRefund?.created
-            ? new Date(firstRefund.created * 1000).toISOString()
-            : new Date().toISOString();
-          const refundRef = `Stripe-Erstattung ${firstRefund?.id ?? charge.id}`;
+          const pickRefund = (list: Stripe.Refund[] | undefined | null): Stripe.Refund | null => {
+            if (!list || list.length === 0) return null;
+            return (
+              list.find((r) => r.status === "succeeded" && typeof r.created === "number") ??
+              list.find((r) => typeof r.created === "number") ??
+              list[0] ??
+              null
+            );
+          };
 
-          const { error: refErr } = await supabase
-            .from("invoices")
-            .update({
-              refunded_at: refundedAtIso,
-              refund_reference: refundRef,
-            } as any)
-            .eq("id", existingInv.id);
+          let matchedRefund = pickRefund(charge.refunds?.data);
+          if (!matchedRefund?.created) {
+            try {
+              const paymentIntentId = typeof charge.payment_intent === "string"
+                ? charge.payment_intent
+                : charge.payment_intent?.id ?? null;
+              const listed = await stripe.refunds.list(
+                charge.id ? { charge: charge.id, limit: 10 } : { payment_intent: paymentIntentId!, limit: 10 },
+              );
+              matchedRefund = pickRefund(listed.data) ?? matchedRefund;
+            } catch (listErr) {
+              log("WARN: charge.refunded – stripe.refunds.list failed", String(listErr));
+            }
+          }
 
-          if (refErr) {
-            log("WARN: charge.refunded – update rejected", {
+          const refundedAtIso = typeof matchedRefund?.created === "number"
+            ? new Date(matchedRefund.created * 1000).toISOString()
+            : null;
+          const refundRef = `Stripe-Erstattung ${matchedRefund?.id ?? charge.id}`;
+
+          const updatePayload: Record<string, unknown> = {};
+          if (refundedAtIso) {
+            updatePayload.refunded_at = refundedAtIso;
+          }
+          if (!existingInv.refund_reference) {
+            updatePayload.refund_reference = refundRef;
+          }
+
+          if (Object.keys(updatePayload).length === 0) {
+            log("charge.refunded – no refund date found and reference already set", {
               invoiceNumber: existingInv.invoice_number,
-              error: refErr.message,
+              chargeId: charge.id,
             });
           } else {
-            log("charge.refunded – refund recorded on invoice", {
-              invoiceNumber: existingInv.invoice_number,
-              refundRef,
-            });
+            const { error: refErr } = await supabase
+              .from("invoices")
+              .update(updatePayload as any)
+              .eq("id", existingInv.id);
+
+            if (refErr) {
+              log("WARN: charge.refunded – update rejected", {
+                invoiceNumber: existingInv.invoice_number,
+                error: refErr.message,
+              });
+            } else {
+              log("charge.refunded – refund recorded on invoice", {
+                invoiceNumber: existingInv.invoice_number,
+                refundRef,
+                refundedAtIso,
+              });
+            }
           }
         }
       }

@@ -35,6 +35,42 @@ interface StripePaymentInspection {
   error: string | null;
 }
 
+async function resolveStripeRefundDetails(
+  stripe: Stripe,
+  charge: Stripe.Charge | null,
+  chargeId: string | null,
+  paymentIntentId: string | null,
+): Promise<{ refundId: string | null; refundedAt: string | null }> {
+  const pickRefund = (list: Stripe.Refund[] | undefined | null): Stripe.Refund | null => {
+    if (!list || list.length === 0) return null;
+    return (
+      list.find((r) => r.status === "succeeded" && typeof r.created === "number") ??
+      list.find((r) => typeof r.created === "number") ??
+      list[0] ??
+      null
+    );
+  };
+
+  let matched = pickRefund(charge?.refunds?.data);
+  if (!matched?.created && (chargeId || paymentIntentId)) {
+    try {
+      const listParams: Stripe.RefundListParams = chargeId
+        ? { charge: chargeId, limit: 10 }
+        : { payment_intent: paymentIntentId!, limit: 10 };
+      const listed = await stripe.refunds.list(listParams);
+      matched = pickRefund(listed.data) ?? matched;
+    } catch (err) {
+      console.warn("[invoice-storno] stripe.refunds.list failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const refundId = matched?.id ?? null;
+  const refundedAt = typeof matched?.created === "number"
+    ? new Date(matched.created * 1000).toISOString()
+    : null;
+  return { refundId, refundedAt };
+}
+
 async function inspectStripeInvoice(
   stripe: Stripe | null,
   stripeInvoiceId: string | null | undefined,
@@ -57,9 +93,9 @@ async function inspectStripeInvoice(
     const amountRefunded = charge?.amount_refunded ?? 0;
     const alreadyRefunded = Boolean(charge?.refunded) || (amountTotal > 0 && amountRefunded >= amountTotal);
 
-    const firstRefund = charge?.refunds?.data?.[0] ?? null;
-    const refundId = firstRefund?.id ?? null;
-    const refundedAt = firstRefund?.created ? new Date(firstRefund.created * 1000).toISOString() : null;
+    const { refundId, refundedAt } = alreadyRefunded
+      ? await resolveStripeRefundDetails(stripe, charge, chargeId, paymentIntentId)
+      : { refundId: null, refundedAt: null };
 
     const pm = pi && typeof pi.payment_method === "object" && pi.payment_method ? pi.payment_method : null;
     const sepa = (pm as any)?.sepa_debit ?? (charge as any)?.payment_method_details?.sepa_debit ?? null;
@@ -310,7 +346,9 @@ async function buildBackfillPreview(supabaseAdmin: SupabaseClient, stripe: Strip
       hint = "Erstattung klären, Notiz: manuell erstattet";
       mailVariant = "already_refunded";
     } else if (stripeInfo?.alreadyRefunded) {
-      hint = `In Stripe bereits erstattet (${stripeInfo.refundId ?? "Charge erstattet"}) – wird vermerkt`;
+      hint = stripeInfo.refundedAt
+        ? `In Stripe bereits erstattet am ${new Date(stripeInfo.refundedAt).toLocaleDateString("de-DE")} (${stripeInfo.refundId ?? "Charge erstattet"}) – wird vermerkt`
+        : `In Stripe bereits erstattet (${stripeInfo.refundId ?? "Charge erstattet"}) – Erstattungsdatum prüfen`;
       mailVariant = "already_refunded";
     } else if (stripeInfo?.refundable) {
       willRefund = true;
@@ -460,12 +498,15 @@ Deno.serve(async (req) => {
         } else if (stripeInfo?.alreadyRefunded) {
           refundStatus = "already_refunded";
           refundMode = "already_refunded";
+          const alreadyRefundUpdate: Record<string, unknown> = {
+            refund_reference: `Stripe-Erstattung ${stripeInfo.refundId ?? stripeInfo.chargeId ?? "bestätigt"} (bereits erstattet)`,
+          };
+          if (stripeInfo.refundedAt) {
+            alreadyRefundUpdate.refunded_at = stripeInfo.refundedAt;
+          }
           await supabaseAdmin
             .from("invoices")
-            .update({
-              refunded_at: stripeInfo.refundedAt ?? new Date().toISOString(),
-              refund_reference: `Stripe-Erstattung ${stripeInfo.refundId ?? stripeInfo.chargeId ?? "bestätigt"} (bereits erstattet)`,
-            } as any)
+            .update(alreadyRefundUpdate as any)
             .eq("id", orig.id);
         } else if (stripe && stripeInfo?.refundable) {
           try {
@@ -475,12 +516,15 @@ Deno.serve(async (req) => {
             const refund = await stripe.refunds.create(refundParams);
             refundStatus = "stripe_refunded";
             refundMode = "refund_stripe";
+            const newRefundUpdate: Record<string, unknown> = {
+              refund_reference: `Stripe-Erstattung ${refund.id}`,
+            };
+            if (typeof refund.created === "number") {
+              newRefundUpdate.refunded_at = new Date(refund.created * 1000).toISOString();
+            }
             await supabaseAdmin
               .from("invoices")
-              .update({
-                refunded_at: new Date().toISOString(),
-                refund_reference: `Stripe-Erstattung ${refund.id}`,
-              } as any)
+              .update(newRefundUpdate as any)
               .eq("id", orig.id);
           } catch (err) {
             refundStatus = "manual_required";
@@ -598,12 +642,15 @@ Deno.serve(async (req) => {
         } else if (stripeInfo?.alreadyRefunded) {
           refundStatus = "already_refunded";
           refundMode = "already_refunded";
+          const alreadyRefundUpdate: Record<string, unknown> = {
+            refund_reference: `Stripe-Erstattung ${stripeInfo.refundId ?? stripeInfo.chargeId ?? "bestätigt"} (bereits erstattet)`,
+          };
+          if (stripeInfo.refundedAt) {
+            alreadyRefundUpdate.refunded_at = stripeInfo.refundedAt;
+          }
           await supabaseAdmin
             .from("invoices")
-            .update({
-              refunded_at: stripeInfo.refundedAt ?? new Date().toISOString(),
-              refund_reference: `Stripe-Erstattung ${stripeInfo.refundId ?? stripeInfo.chargeId ?? "bestätigt"} (bereits erstattet)`,
-            } as any)
+            .update(alreadyRefundUpdate as any)
             .eq("id", orig.id);
         } else if (stripe && stripeInfo?.refundable) {
           try {
@@ -613,12 +660,15 @@ Deno.serve(async (req) => {
             const refund = await stripe.refunds.create(refundParams);
             refundStatus = "stripe_refunded";
             refundMode = "refund_stripe";
+            const newRefundUpdate: Record<string, unknown> = {
+              refund_reference: `Stripe-Erstattung ${refund.id}`,
+            };
+            if (typeof refund.created === "number") {
+              newRefundUpdate.refunded_at = new Date(refund.created * 1000).toISOString();
+            }
             await supabaseAdmin
               .from("invoices")
-              .update({
-                refunded_at: new Date().toISOString(),
-                refund_reference: `Stripe-Erstattung ${refund.id}`,
-              } as any)
+              .update(newRefundUpdate as any)
               .eq("id", orig.id);
           } catch (err) {
             refundStatus = "manual_required";
