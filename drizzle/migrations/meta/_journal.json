@@ -148,6 +148,13 @@
       "when": 1796127693992,
       "tag": "0020_fix_invoice_status_log_delete_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796128559565,
+      "tag": "0021_invoice_number_gaps_0001_to_0008",
+      "breakpoints": true
     }
   ]
 }
