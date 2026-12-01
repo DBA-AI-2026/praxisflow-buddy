@@ -1570,6 +1570,108 @@ export type Database = {
         }
         Relationships: []
       }
+      invoice_number_counter: {
+        Row: {
+          last_number: number
+          updated_at: string
+          year: number
+        }
+        ComputedFields: never
+        Insert: {
+          last_number?: number
+          updated_at?: string
+          year: number
+        }
+        Update: {
+          last_number?: number
+          updated_at?: string
+          year?: number
+        }
+        Relationships: []
+      }
+      invoice_number_gaps: {
+        Row: {
+          id: string
+          invoice_number: string
+          period_description: string
+          reason: string
+          recorded_at: string
+          recorded_by: string | null
+          recorded_by_label: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: string
+          invoice_number: string
+          period_description: string
+          reason: string
+          recorded_at?: string
+          recorded_by?: string | null
+          recorded_by_label?: string
+        }
+        Update: {
+          id?: string
+          invoice_number?: string
+          period_description?: string
+          reason?: string
+          recorded_at?: string
+          recorded_by?: string | null
+          recorded_by_label?: string
+        }
+        Relationships: []
+      }
+      invoice_status_log: {
+        Row: {
+          changed_at: string
+          changed_by: string | null
+          changed_by_label: string
+          id: string
+          invoice_id: string
+          new_status: string
+          note: string | null
+          old_status: string | null
+          source: string
+        }
+        ComputedFields: never
+        Insert: {
+          changed_at?: string
+          changed_by?: string | null
+          changed_by_label?: string
+          id?: string
+          invoice_id: string
+          new_status: string
+          note?: string | null
+          old_status?: string | null
+          source?: string
+        }
+        Update: {
+          changed_at?: string
+          changed_by?: string | null
+          changed_by_label?: string
+          id?: string
+          invoice_id?: string
+          new_status?: string
+          note?: string | null
+          old_status?: string | null
+          source?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "invoice_status_log_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "invoices"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "invoice_status_log_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
+            referencedRelation: "v_invoice_fibu_reconciliation"
+            referencedColumns: ["invoice_id"]
+          },
+        ]
+      }
       invoices: {
         Row: {
           adresse: string | null
