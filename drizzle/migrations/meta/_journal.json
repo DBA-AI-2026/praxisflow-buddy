@@ -162,6 +162,34 @@
       "when": 1796128709117,
       "tag": "0022_invoice_insert_status_log_trigger",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796131059449,
+      "tag": "0023_invoice_storno_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796131099309,
+      "tag": "0024_invoice_storno_guard_trigger",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796131154669,
+      "tag": "0025_cancel_invoice_rpc",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796131198367,
+      "tag": "0026_backfill_storno_documents_rpc",
+      "breakpoints": true
     }
   ]
 }

@@ -1676,11 +1676,13 @@ export type Database = {
         Row: {
           adresse: string | null
           billing_period_month: string | null
+          cancels_invoice_id: string | null
           contract_id: string | null
           created_at: string
           created_by: string | null
           customer_name: string
           customer_number: string | null
+          document_type: string
           due_date: string | null
           email_sent_at: string | null
           email_sent_by: string | null
@@ -1697,9 +1699,12 @@ export type Database = {
           plz: string | null
           positions: NonNullable<Json>
           rechnungs_email: string | null
+          refund_reference: string | null
+          refunded_at: string | null
           retry_attempted_at: string | null
           revenue_id: string | null
           status: string
+          storno_reason: string | null
           stripe_invoice_id: string | null
           tax_amount: number
           tax_rate: number
@@ -1709,11 +1714,13 @@ export type Database = {
         Insert: {
           adresse?: string | null
           billing_period_month?: string | null
+          cancels_invoice_id?: string | null
           contract_id?: string | null
           created_at?: string
           created_by?: string | null
           customer_name: string
           customer_number?: string | null
+          document_type?: string
           due_date?: string | null
           email_sent_at?: string | null
           email_sent_by?: string | null
@@ -1730,9 +1737,12 @@ export type Database = {
           plz?: string | null
           positions?: NonNullable<Json>
           rechnungs_email?: string | null
+          refund_reference?: string | null
+          refunded_at?: string | null
           retry_attempted_at?: string | null
           revenue_id?: string | null
           status?: string
+          storno_reason?: string | null
           stripe_invoice_id?: string | null
           tax_amount?: number
           tax_rate?: number
@@ -1741,11 +1751,13 @@ export type Database = {
         Update: {
           adresse?: string | null
           billing_period_month?: string | null
+          cancels_invoice_id?: string | null
           contract_id?: string | null
           created_at?: string
           created_by?: string | null
           customer_name?: string
           customer_number?: string | null
+          document_type?: string
           due_date?: string | null
           email_sent_at?: string | null
           email_sent_by?: string | null
@@ -1762,15 +1774,32 @@ export type Database = {
           plz?: string | null
           positions?: NonNullable<Json>
           rechnungs_email?: string | null
+          refund_reference?: string | null
+          refunded_at?: string | null
           retry_attempted_at?: string | null
           revenue_id?: string | null
           status?: string
+          storno_reason?: string | null
           stripe_invoice_id?: string | null
           tax_amount?: number
           tax_rate?: number
           updated_at?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "invoices_cancels_invoice_id_fkey"
+            columns: ["cancels_invoice_id"]
+            isOneToOne: false
+            referencedRelation: "invoices"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "invoices_cancels_invoice_id_fkey"
+            columns: ["cancels_invoice_id"]
+            isOneToOne: false
+            referencedRelation: "v_invoice_fibu_reconciliation"
+            referencedColumns: ["invoice_id"]
+          },
           {
             foreignKeyName: "invoices_contract_id_fkey"
             columns: ["contract_id"]
@@ -3160,9 +3189,17 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number
       }
+      backfill_storno_documents: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       can_write_customer_event: {
         Args: { p_contract_id: string; p_lead_id: string }
         Returns: boolean
+      }
+      cancel_invoice: {
+        Args: { p_invoice_id: string; p_reason: string }
+        Returns: Json
       }
       contract_uses_provider: {
         Args: { _contract_id: string; _provider: string }
