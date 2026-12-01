@@ -1630,6 +1630,7 @@ export type Database = {
           new_status: string
           note: string | null
           old_status: string | null
+          seq: number
           source: string
         }
         ComputedFields: never
@@ -1642,6 +1643,7 @@ export type Database = {
           new_status: string
           note?: string | null
           old_status?: string | null
+          seq?: never
           source?: string
         }
         Update: {
@@ -1653,6 +1655,7 @@ export type Database = {
           new_status?: string
           note?: string | null
           old_status?: string | null
+          seq?: never
           source?: string
         }
         Relationships: [

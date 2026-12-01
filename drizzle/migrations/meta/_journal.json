@@ -190,6 +190,13 @@
       "when": 1796131198367,
       "tag": "0026_backfill_storno_documents_rpc",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796131934941,
+      "tag": "0027_invoice_status_log_seq_and_testcluster_prefix",
+      "breakpoints": true
     }
   ]
 }

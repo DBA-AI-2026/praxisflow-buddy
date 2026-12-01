@@ -641,6 +641,59 @@ Deno.serve(async (req) => {
       log("invoice.payment_failed processed", { stripeInvoiceId, found: !!existingInv, fibuStatus, customerId, productName });
     }
 
+    // ── charge.refunded: Erstattungsdatum & -referenz am Original vermerken (falls noch leer) ──
+    if (event.type === "charge.refunded") {
+      const charge = event.data.object as Stripe.Charge;
+      const stripeInvoiceId = typeof charge.invoice === "string"
+        ? charge.invoice
+        : (charge.invoice as any)?.id ?? null;
+
+      if (!stripeInvoiceId) {
+        log("charge.refunded – no stripe invoice linked on charge", charge.id);
+      } else {
+        const { data: existingInv } = await supabase
+          .from("invoices")
+          .select("id, invoice_number, refunded_at, refund_reference")
+          .eq("stripe_invoice_id", stripeInvoiceId)
+          .maybeSingle();
+
+        if (!existingInv) {
+          log("charge.refunded – no matching HFX invoice found", { stripeInvoiceId, chargeId: charge.id });
+        } else if (existingInv.refunded_at) {
+          log("charge.refunded – refund already recorded (idempotent)", {
+            invoiceNumber: existingInv.invoice_number,
+            refundedAt: existingInv.refunded_at,
+          });
+        } else {
+          const firstRefund = charge.refunds?.data?.[0] ?? null;
+          const refundedAtIso = firstRefund?.created
+            ? new Date(firstRefund.created * 1000).toISOString()
+            : new Date().toISOString();
+          const refundRef = `Stripe-Erstattung ${firstRefund?.id ?? charge.id}`;
+
+          const { error: refErr } = await supabase
+            .from("invoices")
+            .update({
+              refunded_at: refundedAtIso,
+              refund_reference: refundRef,
+            } as any)
+            .eq("id", existingInv.id);
+
+          if (refErr) {
+            log("WARN: charge.refunded – update rejected", {
+              invoiceNumber: existingInv.invoice_number,
+              error: refErr.message,
+            });
+          } else {
+            log("charge.refunded – refund recorded on invoice", {
+              invoiceNumber: existingInv.invoice_number,
+              refundRef,
+            });
+          }
+        }
+      }
+    }
+
     // ── Erfolgreiche Verarbeitung: Status auf "processed" setzen ─────────────
     // Ab jetzt greift der finale Duplikat-Schutz (Partial-Unique auf status=processed).
     // Weitere Stripe-Retries werden sauber geblockt.

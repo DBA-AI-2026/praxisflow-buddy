@@ -864,8 +864,10 @@ export default function Buchhaltung() {
         const baseRefId = e.source_reference_id?.split(":")[0] ?? null;
         const inv = baseRefId ? invoiceLookup[baseRefId] : null;
 
-        const taxRate = Number(e.tax_amount) > 0 && Number(e.amount_net) > 0
-          ? Math.round((Number(e.tax_amount) / Number(e.amount_net)) * 100)
+        const absTax = Math.abs(Number(e.tax_amount));
+        const absNet = Math.abs(Number(e.amount_net));
+        const taxRate = absTax > 0 && absNet > 0
+          ? Math.round((absTax / absNet) * 100)
           : 0;
 
         // Soll/Haben: The SKR03_ACCOUNT_MAP already defines correct accounts per event_type.
@@ -1613,16 +1615,7 @@ export default function Buchhaltung() {
                                 <Ban className="h-3.5 w-3.5" />
                               </Button>
                             )}
-                            {isAdmin && e.status !== "corrected" && e.status !== "cancelled" && e.export_status !== "exported" && (
-                              <Button
-                                variant="ghost" size="sm"
-                                className="h-7 px-2 text-xs text-muted-foreground"
-                                onClick={() => { setCorrectionEventId(e.id); setCorrectionDialogOpen(true); }}
-                                title="Korrektur erstellen"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </Button>
-                            )}
+                            {/* C2: Manuelles „Korrektur erstellen“ ausgeblendet – Korrekturen erfolgen revisionssicher über Stornobelege */}
                           </div>
                         </TableCell>
                       </TableRow>

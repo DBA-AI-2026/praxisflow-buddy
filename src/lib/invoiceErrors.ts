@@ -5,6 +5,12 @@ const KNOWN_GERMAN_PATTERNS = [
   "Externe Rechnungsnummern werden nicht akzeptiert",
   "Rechnungen sind revisionssicher und dürfen nicht gelöscht werden",
   "Rechnungs-Statusprotokoll",
+  "Stornogrund ist erforderlich",
+  "Stornobeleg",
+  "Erstattungsdatum",
+  "Erstattungsreferenz",
+  "Nur Administratoren",
+  "existiert bereits ein Stornobeleg",
 ];
 
 export function isForbiddenTestCustomerNumber(value: string | null | undefined): boolean {
@@ -14,6 +20,14 @@ export function isForbiddenTestCustomerNumber(value: string | null | undefined):
 
 export function canMarkInvoiceAsPaid(status: string): boolean {
   return status === "versendet" || status === "zahlung_fehlgeschlagen";
+}
+
+export function canCancelInvoice(invoice: {
+  status: string;
+  document_type?: string | null;
+}): boolean {
+  if (invoice.document_type === "stornorechnung") return false;
+  return ["versendet", "bezahlt", "zahlung_fehlgeschlagen", "ohne_versand"].includes(invoice.status);
 }
 
 export function formatInvoiceDbError(error: unknown): string {

@@ -61,16 +61,25 @@ import {
   Link,
   AlertTriangle,
   UserCheck,
+  RotateCcw,
+  Banknote,
 } from "lucide-react";
 import { generateInvoicePdf } from "@/lib/generateInvoicePdf";
 import { generateInvoicePdfV2 } from "@/lib/generateInvoicePdfV2";
 import { openPdfBlob } from "@/lib/openPdfBlob";
 import { INVOICE_STATUS_CONFIG } from "@/lib/invoiceStatus";
 import {
+  canCancelInvoice,
   canMarkInvoiceAsPaid,
   formatInvoiceDbError,
   isForbiddenTestCustomerNumber,
 } from "@/lib/invoiceErrors";
+import {
+  BackfillPreviewDialog,
+  CancelInvoiceDialog,
+  ManualRefundDialog,
+  type BackfillPreviewData,
+} from "@/components/rechnungen/InvoiceStornoDialogs";
 
 interface InvoicePosition {
   description: string;
@@ -100,6 +109,12 @@ interface Invoice {
   exported_to_lexware: boolean;
   notes: string | null;
   created_at: string;
+  document_type?: string | null;
+  cancels_invoice_id?: string | null;
+  storno_reason?: string | null;
+  refunded_at?: string | null;
+  refund_reference?: string | null;
+  stripe_invoice_id?: string | null;
   // joined from contracts - always Stripe
   payment_method?: "stripe" | null;
 }
@@ -201,6 +216,16 @@ export default function Rechnungen() {
   const [showDetail, setShowDetail] = useState<Invoice | null>(null);
   const [markPaidTarget, setMarkPaidTarget] = useState<Invoice | null>(null);
   const [retryTarget, setRetryTarget] = useState<Invoice | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<Invoice | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [manualRefundTarget, setManualRefundTarget] = useState<Invoice | null>(null);
+  const [savingRefund, setSavingRefund] = useState(false);
+  const [showBackfillDialog, setShowBackfillDialog] = useState(false);
+  const [backfillLoading, setBackfillLoading] = useState(false);
+  const [backfillExecuting, setBackfillExecuting] = useState(false);
+  const [backfillPreview, setBackfillPreview] = useState<BackfillPreviewData | null>(null);
+  const [backfillError, setBackfillError] = useState<string | null>(null);
+  const [paidInvoiceIds, setPaidInvoiceIds] = useState<Set<string>>(new Set());
 
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -274,15 +299,57 @@ export default function Rechnungen() {
     setStatusLogLoading(true);
     const { data, error } = await (supabase as any)
       .from("invoice_status_log")
-      .select("id, invoice_id, old_status, new_status, changed_at, changed_by_label, source, note")
+      .select("id, seq, invoice_id, old_status, new_status, changed_at, changed_by_label, source, note")
       .eq("invoice_id", invoiceId)
-      .order("changed_at", { ascending: true });
+      .order("seq", { ascending: true });
     if (!error && data) {
       setStatusLog(data as InvoiceStatusLogEntry[]);
     } else {
       setStatusLog([]);
     }
     setStatusLogLoading(false);
+  };
+
+  const fetchPaidInvoiceIndicators = async (currentInvoices: Invoice[]) => {
+    if (!canReadGaps || currentInvoices.length === 0) {
+      setPaidInvoiceIds(new Set());
+      return;
+    }
+    const storniertOriginals = currentInvoices.filter(
+      (inv) => inv.status === "storniert" && inv.document_type !== "stornorechnung",
+    );
+    if (storniertOriginals.length === 0) {
+      setPaidInvoiceIds(new Set());
+      return;
+    }
+    const ids = storniertOriginals.map((i) => i.id);
+    const paidSet = new Set<string>();
+
+    const { data: logRows } = await (supabase as any)
+      .from("invoice_status_log")
+      .select("invoice_id, old_status, new_status")
+      .in("invoice_id", ids);
+    for (const row of logRows ?? []) {
+      if (row.old_status === "bezahlt" || row.new_status === "bezahlt") {
+        paidSet.add(row.invoice_id);
+      }
+    }
+
+    const { data: fibuRows } = await supabase
+      .from("fibu_events")
+      .select("source_reference_id, metadata")
+      .eq("event_type", "payment_received_reference");
+    for (const fe of fibuRows ?? []) {
+      const refStripe = fe.source_reference_id;
+      const metaInvNo = (fe.metadata as any)?.hfx_invoice_number;
+      for (const inv of storniertOriginals) {
+        if ((refStripe && inv.stripe_invoice_id === refStripe) || (metaInvNo && inv.invoice_number === metaInvNo)) {
+          paidSet.add(inv.id);
+        }
+      }
+    }
+
+    setPaidInvoiceIds(paidSet);
   };
 
   useEffect(() => {
@@ -294,6 +361,10 @@ export default function Rechnungen() {
   useEffect(() => {
     if (canReadGaps) fetchNumberGaps();
   }, [canReadGaps]);
+
+  useEffect(() => {
+    if (canReadGaps) fetchPaidInvoiceIndicators(invoices);
+  }, [canReadGaps, invoices]);
 
   useEffect(() => {
     if (showDetail?.id) {
@@ -470,8 +541,23 @@ export default function Rechnungen() {
         const logoResp = await fetch("/logo.png");
         if (logoResp.ok) logoBytes = await logoResp.arrayBuffer();
       } catch { /* no logo */ }
-      const pdfBytes = await (pdfDesign === "design2" ? generateInvoicePdfV2 : generateInvoicePdf)(invoice, logoBytes);
-      openPdfBlob(pdfBytes, `Rechnung-${invoice.invoice_number}.pdf`);
+      const isStorno = invoice.document_type === "stornorechnung";
+      const originalInv = isStorno && invoice.cancels_invoice_id
+        ? invoices.find((x) => x.id === invoice.cancels_invoice_id)
+        : undefined;
+      const pdfInput = isStorno
+        ? {
+            ...invoice,
+            original_invoice_number: originalInv?.invoice_number ?? null,
+            original_invoice_date: originalInv?.invoice_date ?? null,
+            original_was_paid: originalInv
+              ? Boolean(originalInv.refunded_at || paidInvoiceIds.has(originalInv.id))
+              : false,
+          }
+        : invoice;
+      const pdfBytes = await (pdfDesign === "design2" ? generateInvoicePdfV2 : generateInvoicePdf)(pdfInput as any, logoBytes);
+      const prefix = isStorno ? "Stornorechnung" : "Rechnung";
+      openPdfBlob(pdfBytes, `${prefix}-${invoice.invoice_number}.pdf`);
     } catch (e: any) {
       toast({ title: "PDF-Fehler", description: e.message, variant: "destructive" });
     }
@@ -527,6 +613,117 @@ export default function Rechnungen() {
     }
   };
 
+  const handleCancelInvoice = async (invoiceId: string, reason: string) => {
+    if (!isAdmin) return;
+    setCancelling(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("invoice-storno", {
+        body: { action: "cancel", invoice_id: invoiceId, reason },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      const descParts = [`Stornorechnung ${data.storno_invoice_number} angelegt.`];
+      if (data.mail_sent) descParts.push("Kundenmail mit PDF versendet.");
+      if (data.refund_status === "stripe_refunded") descParts.push("Stripe-Erstattung ausgelöst.");
+      if (data.refund_status === "manual_required") descParts.push("Erstattung offen, per Überweisung nötig (Admins informiert).");
+      toast({ title: "Rechnung storniert", description: descParts.join(" ") });
+      setCancelTarget(null);
+      setShowDetail(null);
+      fetchInvoices();
+    } catch (e: unknown) {
+      toast({ title: "Stornierung fehlgeschlagen", description: formatInvoiceDbError(e), variant: "destructive" });
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleRecordManualRefund = async (invoiceId: string, refundedAt: string, reference: string) => {
+    if (!isAdmin) return;
+    setSavingRefund(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("invoice-storno", {
+        body: {
+          action: "record_manual_refund",
+          invoice_id: invoiceId,
+          refunded_at: refundedAt,
+          refund_reference: reference,
+        },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      toast({ title: "Erstattung vermerkt", description: "Erstattungsdatum und Referenz wurden revisionssicher gespeichert." });
+      setManualRefundTarget(null);
+      await fetchInvoices();
+      if (showDetail?.id === invoiceId) {
+        setShowDetail((prev) => prev ? { ...prev, refunded_at: new Date(refundedAt).toISOString(), refund_reference: reference } : null);
+        fetchStatusLog(invoiceId);
+      }
+    } catch (e: unknown) {
+      toast({ title: "Speichern fehlgeschlagen", description: formatInvoiceDbError(e), variant: "destructive" });
+    } finally {
+      setSavingRefund(false);
+    }
+  };
+
+  const handleOpenBackfillPreview = async () => {
+    if (!isAdmin) return;
+    setShowBackfillDialog(true);
+    setBackfillLoading(true);
+    setBackfillError(null);
+    setBackfillPreview(null);
+    try {
+      const { data, error } = await supabase.functions.invoke("invoice-storno", {
+        body: { action: "backfill_preview" },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      setBackfillPreview(data as BackfillPreviewData);
+    } catch (e: unknown) {
+      setBackfillError(formatInvoiceDbError(e));
+    } finally {
+      setBackfillLoading(false);
+    }
+  };
+
+  const handleExecuteBackfill = async () => {
+    if (!isAdmin) return;
+    setBackfillExecuting(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("invoice-storno", {
+        body: { action: "backfill_execute" },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      toast({
+        title: "Stornobelege erzeugt",
+        description: `${data.created_count ?? 0} fehlende Stornobelege wurden angelegt und verarbeitet.`,
+      });
+      setShowBackfillDialog(false);
+      setBackfillPreview(null);
+      fetchInvoices();
+    } catch (e: unknown) {
+      toast({ title: "Ausführung fehlgeschlagen", description: formatInvoiceDbError(e), variant: "destructive" });
+    } finally {
+      setBackfillExecuting(false);
+    }
+  };
+
+  const stornoByOriginalId = new Map<string, Invoice>();
+  const invoiceById = new Map<string, Invoice>();
+  for (const inv of invoices) {
+    invoiceById.set(inv.id, inv);
+    if (inv.cancels_invoice_id) stornoByOriginalId.set(inv.cancels_invoice_id, inv);
+  }
+  const missingStornoCount = invoices.filter(
+    (inv) => inv.status === "storniert" && inv.document_type !== "stornorechnung" && !stornoByOriginalId.has(inv.id),
+  ).length;
+  const openRefundInvoices = invoices.filter(
+    (inv) =>
+      inv.status === "storniert" &&
+      inv.document_type !== "stornorechnung" &&
+      !inv.refunded_at &&
+      paidInvoiceIds.has(inv.id),
+  );
 
   const filtered = invoices.filter((inv) =>
     (!statusParam || inv.status === statusParam) &&
@@ -686,6 +883,12 @@ export default function Rechnungen() {
               <Plus className="h-4 w-4 mr-2" />
               Neue Rechnung
             </Button>}
+            {isAdmin && missingStornoCount > 0 && (
+              <Button variant="outline" onClick={handleOpenBackfillPreview}>
+                <RotateCcw className="h-4 w-4 mr-2" />
+                Fehlende Stornobelege erzeugen ({missingStornoCount})
+              </Button>
+            )}
           </div>
         </div>
 
@@ -711,6 +914,15 @@ export default function Rechnungen() {
                 Nummernlücken
                 {numberGaps.length > 0 && (
                   <Badge variant="outline" className="ml-1 h-5 px-1.5 text-xs">{numberGaps.length}</Badge>
+                )}
+              </TabsTrigger>
+            )}
+            {canReadGaps && (
+              <TabsTrigger value="erstattungen_offen" className="flex items-center gap-2">
+                <Banknote className="h-4 w-4" />
+                Erstattungen offen
+                {openRefundInvoices.length > 0 && (
+                  <Badge variant="destructive" className="ml-1 h-5 px-1.5 text-xs">{openRefundInvoices.length}</Badge>
                 )}
               </TabsTrigger>
             )}
@@ -791,9 +1003,24 @@ export default function Rechnungen() {
                     ) : filtered.map((inv) => {
                       const s = STATUS_CONFIG[inv.status] || STATUS_CONFIG.entwurf;
                       const StatusIcon = s.icon;
+                      const isStorno = inv.document_type === "stornorechnung";
+                      const linkedOriginal = isStorno && inv.cancels_invoice_id ? invoiceById.get(inv.cancels_invoice_id) : undefined;
+                      const linkedStorno = !isStorno ? stornoByOriginalId.get(inv.id) : undefined;
+                      const isOpenRefund = !isStorno && inv.status === "storniert" && !inv.refunded_at && paidInvoiceIds.has(inv.id);
                       return (
                         <TableRow key={inv.id}>
-                          <TableCell className="font-mono font-medium">{inv.invoice_number}</TableCell>
+                          <TableCell className="font-mono font-medium">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span>{inv.invoice_number}</span>
+                              {isStorno && <Badge variant="outline" className="text-[10px]">Stornorechnung</Badge>}
+                            </div>
+                            {linkedOriginal && (
+                              <div className="text-xs text-muted-foreground font-sans">zu {linkedOriginal.invoice_number}</div>
+                            )}
+                            {linkedStorno && (
+                              <div className="text-xs text-muted-foreground font-sans">Storno: {linkedStorno.invoice_number}</div>
+                            )}
+                          </TableCell>
                           <TableCell>
                             <div>{inv.customer_name}</div>
                             {inv.customer_number && <div className="text-xs text-muted-foreground">{inv.customer_number}</div>}
@@ -806,10 +1033,17 @@ export default function Rechnungen() {
                             </Badge>
                           </TableCell>
                           <TableCell>
-                            <Badge variant={s.variant} className="gap-1">
-                              <StatusIcon className="h-3 w-3" />
-                              {s.label}
-                            </Badge>
+                            <div className="flex flex-col gap-1 items-start">
+                              <Badge variant={s.variant} className="gap-1">
+                                <StatusIcon className="h-3 w-3" />
+                                {s.label}
+                              </Badge>
+                              {isOpenRefund && (
+                                <Badge variant="destructive" className="text-[10px]">
+                                  Erstattung offen, per Überweisung nötig
+                                </Badge>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell className="text-right">
                             <div className="flex justify-end gap-1">
@@ -1064,6 +1298,72 @@ export default function Rechnungen() {
               </Card>
             </TabsContent>
           )}
+
+          {/* ── Erstattungen offen Tab (Admin & Fibu) ── */}
+          {canReadGaps && (
+            <TabsContent value="erstattungen_offen" className="space-y-4 mt-4">
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">Erstattungen offen</CardTitle>
+                  <p className="text-xs text-muted-foreground">
+                    Alle stornierten, bezahlten Rechnungen ohne vermerkte Erstattung.
+                  </p>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Rechnungsnr.</TableHead>
+                        <TableHead>Stornobeleg</TableHead>
+                        <TableHead>Kunde</TableHead>
+                        <TableHead>Datum</TableHead>
+                        <TableHead className="text-right">Brutto</TableHead>
+                        <TableHead>Hinweis</TableHead>
+                        {isAdmin && <TableHead className="text-right">Aktion</TableHead>}
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {openRefundInvoices.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={isAdmin ? 7 : 6} className="text-center py-8 text-muted-foreground">
+                            Keine offenen Erstattungen vorhanden.
+                          </TableCell>
+                        </TableRow>
+                      ) : openRefundInvoices.map((inv) => {
+                        const linkedStorno = stornoByOriginalId.get(inv.id);
+                        return (
+                          <TableRow key={inv.id}>
+                            <TableCell className="font-mono font-medium">{inv.invoice_number}</TableCell>
+                            <TableCell className="font-mono text-xs">{linkedStorno?.invoice_number ?? "–"}</TableCell>
+                            <TableCell>
+                              <div>{inv.customer_name}</div>
+                              {inv.customer_number && <div className="text-xs text-muted-foreground">{inv.customer_number}</div>}
+                            </TableCell>
+                            <TableCell>{new Date(inv.invoice_date).toLocaleDateString("de-DE")}</TableCell>
+                            <TableCell className="text-right font-medium">{Number(inv.gross_amount).toFixed(2)} €</TableCell>
+                            <TableCell>
+                              <Badge variant="destructive" className="text-xs">Erstattung offen, per Überweisung nötig</Badge>
+                            </TableCell>
+                            {isAdmin && (
+                              <TableCell className="text-right">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setManualRefundTarget(inv)}
+                                >
+                                  Erstattung außerhalb von Stripe vermerken
+                                </Button>
+                              </TableCell>
+                            )}
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            </TabsContent>
+          )}
         </Tabs>
       </div>
 
@@ -1296,25 +1596,94 @@ export default function Rechnungen() {
 
               {/* Status + einzige manuelle Aktion */}
               <div className="flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm text-muted-foreground">Status:</span>
                   <Badge variant={STATUS_CONFIG[showDetail.status]?.variant ?? "outline"}>
                     {STATUS_CONFIG[showDetail.status]?.label ?? showDetail.status}
                   </Badge>
+                  {showDetail.document_type === "stornorechnung" && (
+                    <Badge variant="outline">Stornorechnung</Badge>
+                  )}
+                  {showDetail.status === "storniert" && showDetail.document_type !== "stornorechnung" && !showDetail.refunded_at && paidInvoiceIds.has(showDetail.id) && (
+                    <Badge variant="destructive">Erstattung offen, per Überweisung nötig</Badge>
+                  )}
                 </div>
-                {isAdmin && canMarkInvoiceAsPaid(showDetail.status) && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setMarkPaidTarget(showDetail)}
-                    disabled={savingId === showDetail.id}
-                    className="gap-1.5"
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    Als bezahlt markieren
-                  </Button>
-                )}
+                <div className="flex items-center gap-2 flex-wrap">
+                  {isAdmin && canMarkInvoiceAsPaid(showDetail.status) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setMarkPaidTarget(showDetail)}
+                      disabled={savingId === showDetail.id}
+                      className="gap-1.5"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      Als bezahlt markieren
+                    </Button>
+                  )}
+                  {isAdmin && canCancelInvoice(showDetail) && !stornoByOriginalId.has(showDetail.id) && (
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => setCancelTarget(showDetail)}
+                      className="gap-1.5"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      Stornieren
+                    </Button>
+                  )}
+                  {isAdmin && showDetail.status === "storniert" && showDetail.document_type !== "stornorechnung" && !showDetail.refunded_at && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setManualRefundTarget(showDetail)}
+                      className="gap-1.5"
+                    >
+                      <Banknote className="h-4 w-4" />
+                      Erstattung außerhalb von Stripe vermerken
+                    </Button>
+                  )}
+                </div>
               </div>
+
+              {/* Verknüpfung Original <-> Stornobeleg & Erstattungsinfo */}
+              {(() => {
+                const linkedOrig = showDetail.cancels_invoice_id ? invoiceById.get(showDetail.cancels_invoice_id) : undefined;
+                const linkedStorno = showDetail.document_type !== "stornorechnung" ? stornoByOriginalId.get(showDetail.id) : undefined;
+                if (!linkedOrig && !linkedStorno && !showDetail.storno_reason && !showDetail.refunded_at) return null;
+                return (
+                  <div className="rounded-md border bg-muted/30 p-3 text-sm space-y-1.5">
+                    {linkedOrig && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Bezug auf Originalrechnung:</span>
+                        <Button variant="link" size="sm" className="h-auto p-0 font-mono" onClick={() => setShowDetail(linkedOrig)}>
+                          {linkedOrig.invoice_number} öffnen
+                        </Button>
+                      </div>
+                    )}
+                    {linkedStorno && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">Zugehöriger Stornobeleg:</span>
+                        <Button variant="link" size="sm" className="h-auto p-0 font-mono" onClick={() => setShowDetail(linkedStorno)}>
+                          {linkedStorno.invoice_number} öffnen
+                        </Button>
+                      </div>
+                    )}
+                    {showDetail.storno_reason && (
+                      <div>
+                        <span className="text-muted-foreground">Stornogrund (intern): </span>
+                        <span>{showDetail.storno_reason}</span>
+                      </div>
+                    )}
+                    {showDetail.refunded_at && (
+                      <div>
+                        <span className="text-muted-foreground">Erstattung vermerkt am {new Date(showDetail.refunded_at).toLocaleDateString("de-DE")}: </span>
+                        <span>{showDetail.refund_reference || "–"}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Statusverlauf aus invoice_status_log */}
               <div className="border-t pt-3 space-y-2">
@@ -1504,6 +1873,29 @@ export default function Rechnungen() {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* C2 Dialoge: Stornieren, Manuelle Erstattung, Altfall-Vorschau */}
+      <CancelInvoiceDialog
+        invoice={isAdmin ? cancelTarget : null}
+        submitting={cancelling}
+        onClose={() => setCancelTarget(null)}
+        onConfirm={handleCancelInvoice}
+      />
+      <ManualRefundDialog
+        invoice={isAdmin ? manualRefundTarget : null}
+        submitting={savingRefund}
+        onClose={() => setManualRefundTarget(null)}
+        onConfirm={handleRecordManualRefund}
+      />
+      <BackfillPreviewDialog
+        open={isAdmin && showBackfillDialog}
+        loading={backfillLoading}
+        executing={backfillExecuting}
+        preview={backfillPreview}
+        error={backfillError}
+        onClose={() => setShowBackfillDialog(false)}
+        onConfirmExecute={handleExecuteBackfill}
+      />
     </MainLayout>
   );
 }

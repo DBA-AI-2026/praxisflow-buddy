@@ -49,6 +49,10 @@ export interface InvoicePdfData {
   gross_amount: number;
   status?: string;
   notes?: string | null;
+  document_type?: string | null;
+  original_invoice_number?: string | null;
+  original_invoice_date?: string | null;
+  original_was_paid?: boolean;
 }
 
 function formatDate(dateStr?: string | null): string {
@@ -246,17 +250,26 @@ export async function generateInvoicePdf(
   // --- Metadata table (right column, bordered rows) ---
   const invoiceDateObj = new Date(data.invoice_date);
   const collectionDate = addBusinessDays(invoiceDateObj, 3);
+  const isStorno = data.document_type === "stornorechnung";
 
-  const metaRows: [string, string][] = [
-    ["Rechnungsnummer", data.invoice_number],
-    ["Rechnungsdatum", formatDate(data.invoice_date)],
-    ["Kundennummer", data.customer_number || "–"],
-    ["Leistungszeitraum", formatDate(data.invoice_date).substring(3)], // month/year
-    ["Einzugsdatum / Fälligkeit", formatDate(collectionDate.toISOString().split("T")[0])],
-    ["Zahlungsart", "SEPA-Lastschrift"],
-  ];
+  const metaRows: [string, string][] = isStorno
+    ? [
+        ["Stornonummer", data.invoice_number],
+        ["Stornodatum", formatDate(data.invoice_date)],
+        ["Kundennummer", data.customer_number || "–"],
+        ["Zu Rechnung", data.original_invoice_number || "–"],
+        ["Rechnungsdatum", formatDate(data.original_invoice_date)],
+      ]
+    : [
+        ["Rechnungsnummer", data.invoice_number],
+        ["Rechnungsdatum", formatDate(data.invoice_date)],
+        ["Kundennummer", data.customer_number || "–"],
+        ["Leistungszeitraum", formatDate(data.invoice_date).substring(3)], // month/year
+        ["Einzugsdatum / Fälligkeit", formatDate(collectionDate.toISOString().split("T")[0])],
+        ["Zahlungsart", "SEPA-Lastschrift"],
+      ];
 
-  const metaRowH = recipBoxH / metaRows.length;
+  const metaRowH = Math.max(recipBoxH, metaRows.length * 14) / metaRows.length;
   const metaLabelW = rightColW * 0.48;
 
   // No outer border around metadata box
@@ -274,14 +287,37 @@ export async function generateInvoicePdf(
 
   y = boxTop - recipBoxH - 24 - 20 * mmToPt;
 
-  // ===== "RECHNUNG" TITLE =====
-  text("RECHNUNG", ML, y, 20, fontBold, C_TEXT);
-  y -= 28;
+  // ===== TITLE =====
+  if (isStorno) {
+    text("Stornorechnung", ML, y, 20, fontBold, C_TEXT);
+    y -= 16;
+    text(
+      `zu Rechnung ${data.original_invoice_number || "–"} vom ${formatDate(data.original_invoice_date)}`,
+      ML,
+      y,
+      10,
+      fontBold,
+      C_NAVY,
+    );
+    y -= 22;
+  } else {
+    text("RECHNUNG", ML, y, 20, fontBold, C_TEXT);
+    y -= 28;
+  }
 
   // ===== INTRO TEXT =====
   text("Sehr geehrte Damen und Herren,", ML, y, 9, font, C_TEXT);
   y -= 18;
-  text("wir berechnen Ihnen für den angegebenen Zeitraum folgende Leistungen:", ML, y, 9, font, C_TEXT);
+  text(
+    isStorno
+      ? `hiermit stornieren wir unsere Rechnung ${data.original_invoice_number || "–"} vom ${formatDate(data.original_invoice_date)}:`
+      : "wir berechnen Ihnen für den angegebenen Zeitraum folgende Leistungen:",
+    ML,
+    y,
+    9,
+    font,
+    C_TEXT,
+  );
   y -= 22;
 
   // ===== POSITIONS TABLE (bordered, with Pos. column) =====
@@ -382,20 +418,40 @@ export async function generateInvoicePdf(
 
   // Zahlungshinweis box
   const payTop = y;
-  text("Zahlungshinweis", payBoxX, payTop, 9, fontBold, C_NAVY);
-  y -= 16;
-  text(`Zahlungsart: Automatischer SEPA-Einzug`, payBoxX, y, 8, font, C_TEXT, payBoxW);
-  y -= 13;
-  text(`Hinweis: Der Betrag wird am ${collectionFormatted}`, payBoxX, y, 8, font, C_TEXT, payBoxW);
-  y -= 11;
-  text("automatisch eingezogen.", payBoxX, y, 8, font, C_TEXT, payBoxW);
-  y -= 13;
-  if (data.tax_rate > 0) {
-    text(`Im ausgewiesenen Betrag sind ${formatCurrency(data.tax_amount)}`, payBoxX, y, 7.5, font, C_MUTED, payBoxW);
-    y -= 10;
-    text(`Umsatzsteuer (${data.tax_rate} %) enthalten.`, payBoxX, y, 7.5, font, C_MUTED, payBoxW);
+  if (isStorno) {
+    text("Hinweis zur Stornierung", payBoxX, payTop, 9, fontBold, C_NAVY);
+    y -= 16;
+    const refundLine = data.original_was_paid
+      ? `Der Betrag von ${formatCurrency(Math.abs(data.gross_amount))} wird erstattet.`
+      : "Es wurde kein Betrag eingezogen.";
+    wrapText(refundLine, 8, payBoxW).forEach((line) => {
+      text(line, payBoxX, y, 8, font, C_TEXT);
+      y -= 11;
+    });
+    y -= 4;
+    const taxLine = data.tax_rate > 0
+      ? `Die ausgewiesene Umsatzsteuer von ${formatCurrency(Math.abs(data.tax_amount))} wird hiermit berichtigt.`
+      : "Gemäß § 4 UStG war diese Leistung umsatzsteuerfrei.";
+    wrapText(taxLine, 7.5, payBoxW).forEach((line) => {
+      text(line, payBoxX, y, 7.5, font, C_MUTED);
+      y -= 10;
+    });
   } else {
-    text("Gemäß § 4 UStG ist diese Leistung umsatzsteuerfrei.", payBoxX, y, 7.5, font, C_MUTED, payBoxW);
+    text("Zahlungshinweis", payBoxX, payTop, 9, fontBold, C_NAVY);
+    y -= 16;
+    text(`Zahlungsart: Automatischer SEPA-Einzug`, payBoxX, y, 8, font, C_TEXT, payBoxW);
+    y -= 13;
+    text(`Hinweis: Der Betrag wird am ${collectionFormatted}`, payBoxX, y, 8, font, C_TEXT, payBoxW);
+    y -= 11;
+    text("automatisch eingezogen.", payBoxX, y, 8, font, C_TEXT, payBoxW);
+    y -= 13;
+    if (data.tax_rate > 0) {
+      text(`Im ausgewiesenen Betrag sind ${formatCurrency(data.tax_amount)}`, payBoxX, y, 7.5, font, C_MUTED, payBoxW);
+      y -= 10;
+      text(`Umsatzsteuer (${data.tax_rate} %) enthalten.`, payBoxX, y, 7.5, font, C_MUTED, payBoxW);
+    } else {
+      text("Gemäß § 4 UStG ist diese Leistung umsatzsteuerfrei.", payBoxX, y, 7.5, font, C_MUTED, payBoxW);
+    }
   }
 
   // Totals (right side, table style with borders)
@@ -439,7 +495,7 @@ export async function generateInvoicePdf(
   y = Math.min(y, ty) - 24;
 
   // ===== NOTES =====
-  if (data.notes) {
+  if (data.notes && !isStorno) {
     ensureSpace(30);
     text(data.notes, ML, y, 8, font, C_MUTED, CW);
     y -= 18;

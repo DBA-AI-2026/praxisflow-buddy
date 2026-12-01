@@ -173,6 +173,7 @@ beforeAll(async () => {
     'drizzle/migrations/0024_invoice_storno_guard_trigger.sql',
     'drizzle/migrations/0025_cancel_invoice_rpc.sql',
     'drizzle/migrations/0026_backfill_storno_documents_rpc.sql',
+    'drizzle/migrations/0027_invoice_status_log_seq_and_testcluster_prefix.sql',
   ]) {
     await db.exec(readFileSync(file, 'utf8'));
   }
@@ -274,5 +275,23 @@ describe('Auftrag C2 Phase 1 – Storno-Migrationen & RPCs', () => {
     );
     expect(st11.rows[0]?.status).toBe('ohne_versand');
     expect(st11.rows[0]?.notes).toContain('Testcluster');
+
+    // Auch HFX-I01070-Varianten (LIKE 'HFX-I01070%') werden als Testcluster erkannt
+    const subTestInv = (await db.query<{ id: string }>(
+      `INSERT INTO public.invoices (contract_id, customer_name, customer_number, rechnungs_email, positions, net_amount, tax_rate, tax_amount, gross_amount, status, email_sent_at)
+       VALUES ('${CONTRACT_A}', 'Peter Test Filiale', 'HFX-I01070-2', 'test2@example.de', '[{"description":"Test","quantity":1,"unit_price":10}]'::jsonb, 10, 19, 1.9, 11.9, 'versendet', now())
+       RETURNING id`
+    )).rows[0]!;
+    const subCancel = await db.query<{ res: any }>(
+      `SELECT public.cancel_invoice($1, 'Testcluster-Präfix') AS res`,
+      [subTestInv.id]
+    );
+    expect(subCancel.rows[0]!.res.is_testcluster).toBe(true);
+    const subStorno = await db.query<{ status: string; notes: string }>(
+      `SELECT status, notes FROM public.invoices WHERE id = $1`,
+      [subCancel.rows[0]!.res.storno_invoice_id]
+    );
+    expect(subStorno.rows[0]?.status).toBe('ohne_versand');
+    expect(subStorno.rows[0]?.notes).toContain('Testcluster');
   });
 });

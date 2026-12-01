@@ -96,6 +96,11 @@ beforeAll(async () => {
     'drizzle/migrations/0020_fix_invoice_status_log_delete_guard.sql',
     'drizzle/migrations/0021_invoice_number_gaps_0001_to_0008.sql',
     'drizzle/migrations/0022_invoice_insert_status_log_trigger.sql',
+    'drizzle/migrations/0023_invoice_storno_columns.sql',
+    'drizzle/migrations/0024_invoice_storno_guard_trigger.sql',
+    'drizzle/migrations/0025_cancel_invoice_rpc.sql',
+    'drizzle/migrations/0026_backfill_storno_documents_rpc.sql',
+    'drizzle/migrations/0027_invoice_status_log_seq_and_testcluster_prefix.sql',
   ]) {
     await db.exec(readFileSync(file, 'utf8'));
   }
@@ -221,7 +226,7 @@ describe('Auftrag C1 Phase 1 – SQL-Gegenproben', () => {
     await db.query(`UPDATE public.invoices SET status = 'bezahlt' WHERE id = $1`, [inv.id]);
 
     logs = await db.query<{ old_status: string; new_status: string }>(
-      `SELECT old_status, new_status FROM public.invoice_status_log WHERE invoice_id = $1 ORDER BY changed_at ASC, id ASC`,
+      `SELECT old_status, new_status FROM public.invoice_status_log WHERE invoice_id = $1 ORDER BY seq ASC`,
       [inv.id]
     );
     expect(logs.rows).toEqual([
