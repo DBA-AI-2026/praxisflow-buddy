@@ -8,3 +8,7 @@
 - Login email changes use a dedicated handler with caller-JWT/RLS reads before service-side customer reads, strict cross-table consistency checks, provider-first mutation and a single compensating provider call on database failure; one reusable dialog refreshes existing views without changing their field locks.
 - The lifecycle sweep uses managed cron authentication and writes FiBu, then customer history, then a conditional status update; this keeps partial failures eligible for retry without changing existing status-action code.
 - Role-enum extensions and policies using the new value run in separate migrations; permission regression tests execute those migrations in isolated PGlite to verify read access without adding write access.
+
+- Role-aware login targets and mandatory MFA classification use the shared roles utilities; MFA uses actual active roles so role preview cannot remove the requirement.
+- Admin role grants reuse existing user_roles rows by ID and log ROLE_GRANT; the roleless-user list derives only from role history, excluding never-authorized profiles.
+- Finance pages gate writes with actual isAdmin and disable queries for hidden incomplete sections; database and function authorization remain authoritative.

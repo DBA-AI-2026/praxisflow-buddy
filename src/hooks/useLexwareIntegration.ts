@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/hooks/use-toast";
+import { useUserRole } from "@/hooks/useUserRole";
 
 interface IntegrationSettings {
   id: string;
@@ -22,6 +23,7 @@ interface SyncLog {
 
 export function useLexwareIntegration() {
   const { toast } = useToast();
+  const { isAdmin } = useUserRole();
   const [settings, setSettings] = useState<IntegrationSettings | null>(null);
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -30,6 +32,7 @@ export function useLexwareIntegration() {
 
   // Fetch settings and logs
   const fetchData = useCallback(async () => {
+    if (!isAdmin) { setSettings(null); setSyncLogs([]); setIsLoading(false); return; }
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) return;
@@ -59,7 +62,7 @@ export function useLexwareIntegration() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     fetchData();

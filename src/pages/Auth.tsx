@@ -12,6 +12,7 @@ import { Loader2, AlertCircle, CheckCircle2, Eye, EyeOff } from "lucide-react";
 import logo from "@/assets/fuchs-bildmarke.png";
 import { z } from "zod";
 import { supabase } from "@/lib/supabaseClient";
+import { getLoginRoute } from "@/lib/roles";
 
 // Login: deliberately lenient (min 6) — existing accounts may have shorter passwords.
 // New passwords (reset/set) enforce the strict policy defined in passwordSchema.
@@ -56,11 +57,7 @@ export default function Auth() {
           .select("role")
           .eq("user_id", user.id)
           .eq("is_active", true);
-        const roles = (roleRows ?? []).map((r) => r.role as string);
-        // Priority: admin > sales_lead > regional_lead > vertragsabteilung > sales_partner > user > tippgeber
-        const priority = ["admin", "sales_lead", "regional_lead", "vertragsabteilung", "sales_partner", "user", "tippgeber"];
-        const primary = priority.find((r) => roles.includes(r)) ?? null;
-        navigate(primary === "tippgeber" ? "/tipp-leads" : "/");
+        navigate(getLoginRoute((roleRows ?? []).map((r) => r.role)));
       })();
     }
   }, [user, authLoading, navigate]);

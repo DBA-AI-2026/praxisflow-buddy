@@ -13,6 +13,7 @@ const ROLES: { key: AppRole; label: string }[] = [
   { key: "user",          label: "Gebietsleiter" },
   { key: "regional_lead", label: "Regionalleiter" },
   { key: "sales_lead",    label: "Vertriebsleitung" },
+  { key: "fibu",          label: "Finanzbuchhaltung" },
   { key: "admin",         label: "Administrator" },
 ];
 
@@ -155,6 +156,7 @@ const MODULES: ModuleAccess[] = [
     module: "Rechnungen & Usage",
     path: "/rechnungen",
     access: {
+      fibu: "both",
       tippgeber:     "none",
       sales_partner: "none",
       user:          "none",
@@ -167,6 +169,7 @@ const MODULES: ModuleAccess[] = [
     module: "Buchhaltung / FiBu",
     path: "/buchhaltung",
     access: {
+      fibu: "both",
       tippgeber:     "none",
       sales_partner: "none",
       user:          "none",
@@ -179,6 +182,7 @@ const MODULES: ModuleAccess[] = [
     module: "Provisionen",
     path: "/vertrieb/provisionen",
     access: {
+      fibu: "both",
       tippgeber:     "both",
       sales_partner: "both",
       user:          "both",
@@ -251,6 +255,7 @@ const MODULES: ModuleAccess[] = [
     module: "Sicherheit (2FA)",
     path: "/sicherheit",
     access: {
+      fibu: "both",
       tippgeber:     "both",
       sales_partner: "both",
       user:          "both",
@@ -258,6 +263,11 @@ const MODULES: ModuleAccess[] = [
       sales_lead:    "both",
       admin:         "both",
     },
+  },
+  {
+    module: "Mein Konto",
+    path: "/mein-konto",
+    access: { tippgeber: "both", sales_partner: "both", user: "both", regional_lead: "both", sales_lead: "both", admin: "both", fibu: "both" },
   },
   {
     module: "PLZ-Zuordnung",

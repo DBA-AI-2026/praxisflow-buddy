@@ -42,13 +42,13 @@ export const routePermissions: RoutePermission[] = [
   // Vertrieb routes (Vertragsdetail kontextbezogen, kein Nav-Eintrag)
   { path: "/vertrieb/vertriebler", allowedRoles: ["sales_lead", "regional_lead", "admin"] },
   { path: "/vertrieb/vertraege", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "admin"] },
-  { path: "/vertrieb/provisionen", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "admin"] },
+  { path: "/vertrieb/provisionen", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "admin", "fibu"] },
 
   // Meine Vermittlungen – ausschließlich Vertriebspartner (Daten nur über get_my_referred_leads)
   { path: "/meine-vermittlungen", allowedRoles: ["sales_partner"] },
 
   // Rechnungen - Admin only
-  { path: "/rechnungen", allowedRoles: ["admin"] },
+  { path: "/rechnungen", allowedRoles: ["admin", "fibu"] },
 
   // Rechnungsübersicht - nur lesen (Daten nur über get_invoices_readonly)
   { path: "/rechnungsuebersicht", allowedRoles: ["sales_lead", "admin"] },
@@ -68,8 +68,8 @@ export const routePermissions: RoutePermission[] = [
   { path: "/admin/email-settings", allowedRoles: ["admin"] },
 
   // Sicherheit (2FA) - alle aktiven Rollen inkl. tippgeber
-  { path: "/sicherheit", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "tippgeber", "admin"] },
-  { path: "/mein-konto", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "tippgeber", "admin"] },
+  { path: "/sicherheit", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "tippgeber", "admin", "fibu"] },
+  { path: "/mein-konto", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "tippgeber", "admin", "fibu"] },
 
   // Tipp-Leads
   { path: "/tipp-leads", allowedRoles: ["tippgeber", "user", "sales_lead", "regional_lead", "admin"] },
@@ -84,7 +84,7 @@ export const routePermissions: RoutePermission[] = [
   { path: "/admin/contract-inspect", allowedRoles: ["admin"] },
 
   // Buchhaltung
-  { path: "/buchhaltung", allowedRoles: ["admin"] },
+  { path: "/buchhaltung", allowedRoles: ["admin", "fibu"] },
 
   // Qodia-Verbrauch
   { path: "/qodia-verbrauch", allowedRoles: ["admin", "sales_lead"] },

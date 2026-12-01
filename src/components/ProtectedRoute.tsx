@@ -10,6 +10,7 @@ import { MfaChallenge } from "@/pages/MfaChallenge";
 import { MfaSetup } from "@/pages/MfaSetup";
 import { useRolePreview } from "@/contexts/RolePreviewContext";
 import { Button } from "@/components/ui/button";
+import { requiresMfa, ROLE_LABELS } from "@/lib/roles";
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -18,7 +19,7 @@ interface ProtectedRouteProps {
 
 export function ProtectedRoute({ children, requiredRoles }: ProtectedRouteProps) {
   const { user, session, isLoading: authLoading } = useAuth();
-  const { role, actualRole, isLoading: roleLoading, roleError, retryRoleFetch } = useUserRole();
+  const { role, actualRole, actualRoles, isLoading: roleLoading, roleError, retryRoleFetch } = useUserRole();
   const { isPreviewActive } = useRolePreview();
   const location = useLocation();
   const navigate = useNavigate();
@@ -43,9 +44,8 @@ export function ProtectedRoute({ children, requiredRoles }: ProtectedRouteProps)
         const { data: factorsData } = await supabase.auth.mfa.listFactors();
         const totpFactors = factorsData?.totp?.filter(f => f.status === "verified") ?? [];
 
-        // Privileged roles (admin, sales_lead) MUST have MFA enrolled
-        const PRIVILEGED_ROLES: (AppRole | null)[] = ["admin", "sales_lead"];
-        const isPrivileged = PRIVILEGED_ROLES.includes(role);
+        // Privileged actual roles (admin, sales_lead, fibu) MUST have MFA enrolled
+        const isPrivileged = requiresMfa(actualRoles);
 
         if (totpFactors.length === 0) {
           if (isPrivileged) {
@@ -71,7 +71,7 @@ export function ProtectedRoute({ children, requiredRoles }: ProtectedRouteProps)
     };
 
     checkMfa();
-  }, [session, authLoading, role]);
+  }, [session, authLoading, actualRoles]);
 
   // Check role-based access.
   const roleHasAccess = (r: AppRole | null) =>
@@ -159,9 +159,7 @@ export function ProtectedRoute({ children, requiredRoles }: ProtectedRouteProps)
   }
 
   // MFA not enrolled but REQUIRED for this privileged role
-  const PRIVILEGED_ROLES: (AppRole | null)[] = ["admin", "sales_lead"];
-
-  if (mfaState === "required" && !mfaFactorId && PRIVILEGED_ROLES.includes(role)) {
+  if (mfaState === "required" && !mfaFactorId && requiresMfa(actualRoles)) {
     // Step 1: Show onboarding intro, Step 2: Show actual MFA setup
     if (!showMfaSetupForm) {
       return (
@@ -173,7 +171,7 @@ export function ProtectedRoute({ children, requiredRoles }: ProtectedRouteProps)
               </div>
               <h1 className="text-2xl font-bold text-foreground">Zusätzlicher Schutz für Ihr Konto</h1>
               <p className="text-sm text-muted-foreground mt-2">
-                Als {role === "admin" ? "Administrator" : "Vertriebsleitung"} benötigen Sie eine Zwei-Faktor-Authentifizierung (2FA), um auf das HFX-Portal zugreifen zu können.
+                Als {actualRole ? ROLE_LABELS[actualRole] : "Benutzer"} benötigen Sie eine Zwei-Faktor-Authentifizierung (2FA), um auf das HFX-Portal zugreifen zu können.
               </p>
             </div>
 

@@ -22,6 +22,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { grantUserRole, getPreviouslyAuthorizedUsers } from "@/lib/adminRoleActions";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -68,7 +70,8 @@ interface UserGrouped {
   last_seen_at: string | null;
 }
 
-const roleConfig: Record<Exclude<AppRole, "fibu">, { label: string; color: string }> = {
+const roleConfig: Record<AppRole, { label: string; color: string }> = {
+  fibu: { label: "Finanzbuchhaltung", color: "bg-accent text-accent-foreground" },
   admin: { label: "Admin", color: "bg-primary/10 text-primary" },
   vertragsabteilung: { label: "Vertragsabteilung", color: "bg-emerald-100 text-emerald-800" },
   sales_lead: { label: "Vertriebsleitung", color: "bg-violet-100 text-violet-800" },
@@ -80,6 +83,7 @@ const roleConfig: Record<Exclude<AppRole, "fibu">, { label: string; color: strin
 
 export default function AdminUsers() {
   const [search, setSearch] = useState("");
+  const [userTab, setUserTab] = useState("active");
   const [manageDialogOpen, setManageDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -184,6 +188,20 @@ export default function AdminUsers() {
     },
   });
 
+  const { data: rolelessUsers = [], isLoading: rolelessLoading } = useQuery({
+    queryKey: ["admin-users-without-active-role"],
+    enabled: isAdmin,
+    queryFn: async () => {
+      const { data: rows, error } = await supabase.from("user_roles")
+        .select("user_id, role, created_at, is_active");
+      if (error) throw error;
+      const { data: profiles, error: profileError } = await supabase.from("profiles")
+        .select("user_id, full_name, email, last_seen_at");
+      if (profileError) throw profileError;
+      return getPreviouslyAuthorizedUsers(rows ?? [], profiles ?? []);
+    },
+  });
+
   // URA counts for regional_leads (to guard against removal)
   const { data: uraCounts = {} } = useQuery<Record<string, number>>({
     queryKey: ["ura-counts"],
@@ -219,14 +237,11 @@ export default function AdminUsers() {
           );
         }
       }
-      const { error } = await supabase
-        .from("user_roles")
-        .insert({ user_id: userId, role, is_active: true });
-      await logAuditEvent({ action: "ROLE_GRANT", resourcePath: `/admin/users/${userId}`, success: !error, details: JSON.stringify({ target_user_id: userId, role, error: error?.message }) });
-      if (error) throw error;
+      await grantUserRole(userId, role);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-users-without-active-role"] });
       toast({ title: "Rolle hinzugefügt" });
     },
     onError: (e: Error) => {
@@ -247,6 +262,7 @@ export default function AdminUsers() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-users-without-active-role"] });
       toast({ title: "Rolle entzogen" });
       setConfirmLastRoleRemoval(null);
     },
@@ -268,6 +284,7 @@ export default function AdminUsers() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-users-without-active-role"] });
       setDeleteDialogOpen(false);
       setSelectedUser(null);
       toast({
@@ -322,6 +339,7 @@ export default function AdminUsers() {
   const salesPartnerCount = countRole("sales_partner");
   const tippgeberCount = countRole("tippgeber");
   const userCount = countRole("user");
+  const fibuCount = countRole("fibu");
 
   const handleManageClick = (user: UserGrouped) => {
     setSelectedUser(user);
@@ -502,6 +520,7 @@ export default function AdminUsers() {
       {/* Rollenübersicht */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 mb-6">
         {[
+          { icon: FileText, label: "Finanzbuchhaltung", count: fibuCount, iconBg: "bg-accent", iconColor: "text-accent-foreground", badge: "bg-accent text-accent-foreground", desc: "Buchhaltung, Rechnungen und Provisionen nur lesen. Direkte CSV-Exporte; Zwei-Faktor-Authentifizierung erforderlich." },
           { icon: Shield, label: "Admin", count: adminCount, iconBg: "bg-primary/10", iconColor: "text-primary", badge: "bg-primary/10 text-primary", desc: "Vollzugriff: Benutzerverwaltung, Einstellungen, Rechnungen, Audit-Logs, Produkt- & Preiskonfiguration." },
           { icon: FileText, label: "Vertragsabteilung", count: vertragsabteilungCount, iconBg: "bg-emerald-100", iconColor: "text-emerald-700", badge: "bg-emerald-100 text-emerald-800", desc: "Verträge einsehen, prüfen und freigeben. Zugriff auf Kunden, Lizenzen und Umsätze." },
           { icon: Users, label: "Vertriebsleitung", count: salesLeadCount, iconBg: "bg-violet-100", iconColor: "text-violet-700", badge: "bg-violet-100 text-violet-800", desc: "Sieht alle Daten aller Partner & Regionalleiter. Zugriff auf Provisionen, Kalender, Export, Integrationen." },
@@ -579,7 +598,33 @@ export default function AdminUsers() {
         </Alert>
       )}
 
+      <Tabs value={userTab} onValueChange={setUserTab} className="mb-4">
+        <TabsList className="h-auto flex-wrap">
+          <TabsTrigger value="active">Aktive Benutzer ({users.length})</TabsTrigger>
+          <TabsTrigger value="roleless">Ohne aktive Rolle ({rolelessUsers.length})</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      {userTab === "roleless" && (
+        <div className="overflow-x-auto border border-border rounded-md">
+          <table className="data-table">
+            <thead><tr><th>Name</th><th>E-Mail</th><th>Letzte Anmeldung</th><th>Frühere Rollen</th><th>Aktion</th></tr></thead>
+            <tbody>
+              {rolelessLoading ? <tr><td colSpan={5}>Laden…</td></tr> : rolelessUsers
+                .filter((u) => `${u.full_name} ${u.email}`.toLowerCase().includes(search.toLowerCase()))
+                .map((u) => <tr key={u.user_id}>
+                  <td>{u.full_name}</td><td>{u.email}</td>
+                  <td>{u.last_seen_at ? new Date(u.last_seen_at).toLocaleString("de-DE") : "–"}</td>
+                  <td><div className="flex flex-wrap gap-1">{u.previousRoles.map((r) => <Badge key={r} variant="secondary" className={roleConfig[r].color}>{roleConfig[r].label}</Badge>)}</div></td>
+                  <td><Button variant="outline" size="sm" onClick={() => handleManageClick(u)}><Plus className="h-4 w-4 mr-1" />Rolle zuweisen</Button></td>
+                </tr>)}
+              {!rolelessLoading && rolelessUsers.length === 0 && <tr><td colSpan={5}>Keine Benutzer ohne aktive Rolle.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {/* Table */}
+      {userTab === "active" && (
       <div className="card-elevated overflow-hidden">
         <div className="overflow-x-auto">
           {isLoading ? (
@@ -701,6 +746,8 @@ export default function AdminUsers() {
           )}
         </div>
       </div>
+
+      )}
 
       {/* Manage Roles Dialog */}
       <Dialog open={manageDialogOpen} onOpenChange={setManageDialogOpen}>

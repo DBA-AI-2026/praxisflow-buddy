@@ -17,6 +17,7 @@ interface UseUserRoleResult {
   isSalesPartner: boolean;
   isUser: boolean;
   isTippgeber: boolean;
+  isFibu: boolean;
 }
 
 const MAX_RETRIES = 3;
@@ -144,5 +145,6 @@ export function useUserRole(): UseUserRoleResult & { actualRole: AppRole | null;
     isSalesPartner: effectiveRoles.includes("sales_partner"),
     isUser: effectiveRoles.includes("user"),
     isTippgeber: effectiveRoles.includes("tippgeber"),
+    isFibu: effectiveRoles.includes("fibu"),
   };
 }

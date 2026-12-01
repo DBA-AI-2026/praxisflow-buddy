@@ -142,7 +142,7 @@ function calcAmounts(positions: InvoicePosition[], taxRate: number) {
 
 export default function Rechnungen() {
   const { toast } = useToast();
-  const { isAdmin, role } = useUserRole();
+  const { isAdmin } = useUserRole();
   const [searchParams] = useSearchParams();
   // Deep-Link aus der Dashboard-Kachel: /rechnungen?status=zahlung_fehlgeschlagen
   const statusParam = searchParams.get("status");
@@ -279,6 +279,7 @@ export default function Rechnungen() {
   const { net_amount, tax_amount, gross_amount } = calcAmounts(positions, form.tax_rate);
 
   const handleCreate = async () => {
+    if (!isAdmin) return;
     if (!form.customer_name.trim()) {
       toast({ title: "Fehlende Pflichtfelder", description: "Bitte Kundennamen eingeben.", variant: "destructive" });
       return;
@@ -332,6 +333,7 @@ export default function Rechnungen() {
   };
 
   const handleSendEmail = async (invoice: Invoice, overrideEmail?: string) => {
+    if (!isAdmin) return;
     const emailToUse = overrideEmail || invoice.rechnungs_email;
     if (!emailToUse) {
       toast({ title: "Keine E-Mail-Adresse", description: "Bitte eine Rechnungs-E-Mail eingeben.", variant: "destructive" });
@@ -389,6 +391,7 @@ export default function Rechnungen() {
   };
 
   const handleStatusChange = async (invoice: Invoice, newStatus: string) => {
+    if (!isAdmin) return;
     setSavingId(invoice.id);
     const { error } = await supabase.from("invoices").update({ status: newStatus }).eq("id", invoice.id);
     if (!error) {
@@ -400,6 +403,7 @@ export default function Rechnungen() {
   };
 
   const handleDelete = async () => {
+    if (!isAdmin) return;
     if (!deleteTarget) return;
     const { error } = await supabase.from("invoices").delete().eq("id", deleteTarget.id);
     if (!error) {
@@ -411,6 +415,7 @@ export default function Rechnungen() {
 
   // Einzug wiederholen (admin-only). Beliebig oft drückbar, kein Zähler, keine Sperre.
   const handleRetryCharge = async () => {
+    if (!isAdmin) return;
     if (!retryTarget) return;
     const invoice = retryTarget;
     setRetryTarget(null);
@@ -477,6 +482,7 @@ export default function Rechnungen() {
 
   // Assign a contract → set contract_id + status → 'pending', then allow normal manual billing
   const handleResolveAssign = async () => {
+    if (!isAdmin) return;
     if (!resolveCharge || !resolveContractId) return;
     setResolveSaving(true);
     try {
@@ -500,6 +506,7 @@ export default function Rechnungen() {
   };
 
   const handleManualInvoice = async (charge: UsageCharge) => {
+    if (!isAdmin) return;
     setInvoicingChargeId(charge.id);
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -583,10 +590,10 @@ export default function Rechnungen() {
                 <SelectItem value="design2">Design 2</SelectItem>
               </SelectContent>
             </Select>
-            <Button onClick={() => setShowCreate(true)}>
+            {isAdmin && <Button onClick={() => setShowCreate(true)}>
               <Plus className="h-4 w-4 mr-2" />
               Neue Rechnung
-            </Button>
+            </Button>}
           </div>
         </div>
 
@@ -711,7 +718,7 @@ export default function Rechnungen() {
                               <Button variant="ghost" size="icon" onClick={() => handleDownloadPdf(inv)} title="PDF herunterladen">
                                 <Download className="h-4 w-4" />
                               </Button>
-                              {inv.status === "entwurf" && inv.rechnungs_email && (
+                              {isAdmin && inv.status === "entwurf" && inv.rechnungs_email && (
                                 <Button
                                   variant="ghost"
                                   size="icon"
@@ -722,7 +729,7 @@ export default function Rechnungen() {
                                   <Send className="h-4 w-4" />
                                 </Button>
                               )}
-                              {inv.status === "zahlung_fehlgeschlagen" && role === "admin" && (
+                              {inv.status === "zahlung_fehlgeschlagen" && isAdmin && (
                                 <Button
                                   variant="outline"
                                   size="sm"
@@ -736,7 +743,7 @@ export default function Rechnungen() {
                                 </Button>
                               )}
 
-                              {inv.status === "entwurf" && (
+                              {isAdmin && inv.status === "entwurf" && (
                                 <Button variant="ghost" size="icon" onClick={() => setDeleteTarget(inv)} title="Löschen">
                                   <Trash2 className="h-4 w-4 text-destructive" />
                                 </Button>
@@ -882,7 +889,7 @@ export default function Rechnungen() {
                                 {invoicingChargeId === uc.id ? "Wird erstellt..." : "Manuell abrechnen"}
                               </Button>
                             ) : null
-                          ) : uc.status === "ungeklaert" ? (
+                          ) : uc.status === "ungeklaert" && isAdmin ? (
                             <Button
                               size="sm"
                               variant="outline"
@@ -910,7 +917,7 @@ export default function Rechnungen() {
       </div>
 
       {/* Create Dialog */}
-      <Dialog open={showCreate} onOpenChange={(o) => { setShowCreate(o); if (!o) resetForm(); }}>
+      <Dialog open={isAdmin && showCreate} onOpenChange={(o) => { setShowCreate(o); if (!o) resetForm(); }}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Neue Rechnung erstellen</DialogTitle>
@@ -1073,11 +1080,12 @@ export default function Rechnungen() {
                 {showDetail.customer_number && <div><span className="text-muted-foreground">Nr.:</span> {showDetail.customer_number}</div>}
                 <div className="col-span-2 space-y-2">
                   <span className="text-muted-foreground">Rechnungs-E-Mail:</span>
+                  {!isAdmin ? <span className="block break-all">{showDetail.rechnungs_email || "–"}</span> : <>
                   {showDetail.rechnungs_email && (
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         type="button"
-                        onClick={() => setDetailEmail(showDetail.rechnungs_email!)}
+                        onClick={() => setDetailEmail(showDetail.rechnungs_email ?? "")}
                         className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
                           (detailEmail === "" || detailEmail === showDetail.rechnungs_email)
                             ? "bg-primary text-primary-foreground border-primary"
@@ -1099,6 +1107,7 @@ export default function Rechnungen() {
                   {(detailEmail && detailEmail !== showDetail.rechnungs_email) && (
                     <p className="text-xs text-destructive">↑ Alternative Adresse wird verwendet</p>
                   )}
+                  </>}
                 </div>
                 <div><span className="text-muted-foreground">Datum:</span> {new Date(showDetail.invoice_date).toLocaleDateString("de-DE")}</div>
                 {showDetail.due_date && <div><span className="text-muted-foreground">Fällig:</span> {new Date(showDetail.due_date).toLocaleDateString("de-DE")}</div>}
@@ -1134,7 +1143,7 @@ export default function Rechnungen() {
               </div>
 
               {/* Status change */}
-              <div className="flex items-center gap-3">
+              {isAdmin ? <div className="flex items-center gap-3">
                 <Label className="whitespace-nowrap">Status ändern:</Label>
                 <Select
                   value={showDetail.status}
@@ -1151,7 +1160,7 @@ export default function Rechnungen() {
                     <SelectItem value="storniert">Storniert</SelectItem>
                   </SelectContent>
                 </Select>
-              </div>
+              </div> : <Badge variant="outline">{STATUS_CONFIG[showDetail.status]?.label ?? showDetail.status}</Badge>}
 
               {showDetail.notes && (
                 <div className="text-sm text-muted-foreground border-t pt-3">{showDetail.notes}</div>
@@ -1163,7 +1172,7 @@ export default function Rechnungen() {
                 <Download className="h-4 w-4 mr-2" />
                 PDF herunterladen
               </Button>
-              {showDetail.status !== "storniert" && (
+              {isAdmin && showDetail.status !== "storniert" && (
                 <Button
                   onClick={() => handleSendEmail(showDetail, (detailEmail && detailEmail !== showDetail.rechnungs_email ? detailEmail : undefined) || showDetail.rechnungs_email || undefined)}
                   disabled={sendingId === showDetail.id || !(detailEmail || showDetail.rechnungs_email)}
@@ -1178,7 +1187,7 @@ export default function Rechnungen() {
       )}
 
       {/* Delete confirm */}
-      <AlertDialog open={!!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
+      <AlertDialog open={isAdmin && !!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Rechnung löschen?</AlertDialogTitle>
@@ -1196,7 +1205,7 @@ export default function Rechnungen() {
       </AlertDialog>
 
       {/* Retry payment confirm */}
-      <AlertDialog open={!!retryTarget} onOpenChange={() => setRetryTarget(null)}>
+      <AlertDialog open={isAdmin && !!retryTarget} onOpenChange={() => setRetryTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Einzug wiederholen?</AlertDialogTitle>
@@ -1223,7 +1232,7 @@ export default function Rechnungen() {
       </AlertDialog>
 
 
-      {resolveCharge && (
+      {isAdmin && resolveCharge && (
         <Dialog open={!!resolveCharge} onOpenChange={(o) => { if (!o) { setResolveCharge(null); setResolveContractId(""); } }}>
           <DialogContent className="max-w-lg">
             <DialogHeader>

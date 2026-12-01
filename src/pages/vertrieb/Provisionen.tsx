@@ -411,7 +411,7 @@ async function generateCommissionPdf(
 // ─── Main Component ──────────────────────────────────────────────────────────
 
 const Provisionen = () => {
-  const { isAdmin, isSalesPartner, isTippgeber, isSalesLead, isRegionalLead, isUser } = useUserRole();
+  const { isAdmin, isSalesPartner, isTippgeber, isSalesLead, isRegionalLead, isUser, isFibu } = useUserRole();
   // Provisionsbearbeitung: nur admin und sales_lead
   const canEditCommissions = isAdmin || isSalesLead;
   const { user } = useAuth();
@@ -485,7 +485,8 @@ const Provisionen = () => {
     return ms < Date.parse(GOAE_SIGNUP_ABOLISHED_FROM_ISO);
   };
   const { data: previewSignups = [], isLoading: previewLoading } = useQuery({
-    queryKey: ["commission-preview-signups", user?.id, isAdmin, isSalesLead, isSalesPartner],
+    queryKey: ["commission-preview-signups", user?.id, isAdmin, isSalesLead, isSalesPartner, isFibu],
+    enabled: !!user?.id && !isFibu,
     queryFn: async () => {
       // 1. Kandidaten-Verträge: GOÄ, aktiv, sales_partner_id gesetzt.
       // Sichtbarkeit für user/regional_lead kommt über contracts-RLS
@@ -597,7 +598,7 @@ const Provisionen = () => {
       if (error) throw error;
       return ((data as any)?.contracts ?? []) as any[];
     },
-    enabled: !!user?.id && (isAdmin || isSalesLead || isSalesPartner || isRegionalLead || isUser),
+    enabled: !!user?.id && !isFibu && (isAdmin || isSalesLead || isSalesPartner || isRegionalLead || isUser),
   });
 
   // Bisher verdient je Vertrag (echte AD-Verbrauchs-Payouts).
@@ -633,7 +634,7 @@ const Provisionen = () => {
       if (error) throw error;
       return (data || []) as any[];
     },
-    enabled: !!(isAdmin || isTippgeber),
+    enabled: !isFibu && !!(isAdmin || isTippgeber),
   });
 
   const [triggeringMilestone, setTriggeringMilestone] = useState<string | null>(null);
@@ -1036,7 +1037,7 @@ const Provisionen = () => {
         {/* Prognose — voraussichtliche, noch nicht abgerechnete Beträge.
             Optisch klar von den verbindlichen KPIs abgesetzt (gestrichelter Rahmen,
             muted Hintergrund). KEINE Summenbildung mit "Gesamt". */}
-        {(previewSignups.length > 0 || forecastRows.length > 0) && (
+        {!isFibu && (previewSignups.length > 0 || forecastRows.length > 0) && (
           <div className="grid gap-4 grid-cols-1 md:grid-cols-2">
             {previewSignups.length > 0 && (
               <Card className="border-dashed bg-muted/40">
@@ -1084,11 +1085,11 @@ const Provisionen = () => {
         <Tabs defaultValue="payouts">
           <TabsList>
             <TabsTrigger value="payouts">Provisionsauszahlungen ({payouts.length})</TabsTrigger>
-            <TabsTrigger value="preview">Vorschau ({previewSignups.length})</TabsTrigger>
-            <TabsTrigger value="bestandskunden">Bestandskunden ({forecastRows.length})</TabsTrigger>
+            {!isFibu && <TabsTrigger value="preview">Vorschau ({previewSignups.length})</TabsTrigger>}
+            {!isFibu && <TabsTrigger value="bestandskunden">Bestandskunden ({forecastRows.length})</TabsTrigger>}
             {!isOwnView && <TabsTrigger value="rates">Provisionssätze ({commissions.length})</TabsTrigger>}
-            {(isAdmin || isTippgeber) && <TabsTrigger value="goae">HFX GOÄ Regelwerk</TabsTrigger>}
-            {(isAdmin || isTippgeber) && <TabsTrigger value="milestones">Tippgeber-Meilensteine ({milestones.filter((m: any) => m.milestone_reached && !m.payout_triggered).length})</TabsTrigger>}
+            {!isFibu && (isAdmin || isTippgeber) && <TabsTrigger value="goae">HFX GOÄ Regelwerk</TabsTrigger>}
+            {!isFibu && (isAdmin || isTippgeber) && <TabsTrigger value="milestones">Tippgeber-Meilensteine ({milestones.filter((m: any) => m.milestone_reached && !m.payout_triggered).length})</TabsTrigger>}
           </TabsList>
 
           {/* ── Payouts Tab ── */}
@@ -1313,6 +1314,7 @@ const Provisionen = () => {
           </TabsContent>
 
           {/* ── Preview Tab: voraussichtliche Provisionen (Live, keine DB-Zeilen) ── */}
+          {!isFibu && (
           <TabsContent value="preview" className="mt-4">
             <Card>
               <CardHeader>
@@ -1367,8 +1369,10 @@ const Provisionen = () => {
               </CardContent>
             </Card>
           </TabsContent>
+          )}
 
           {/* ── Bestandskunden Tab (Verbrauchs-Forecast, read-only) ── */}
+          {!isFibu && (
           <TabsContent value="bestandskunden" className="mt-4">
             <Card>
               <CardHeader>
@@ -1458,6 +1462,7 @@ const Provisionen = () => {
               </CardContent>
             </Card>
           </TabsContent>
+          )}
 
 
 
@@ -1537,7 +1542,7 @@ const Provisionen = () => {
           </TabsContent>
 
           {/* ── HFX GOÄ Regelwerk Tab ── */}
-          {(isAdmin || isTippgeber) && (
+          {!isFibu && (isAdmin || isTippgeber) && (
             <TabsContent value="goae" className="mt-4 space-y-4">
               <div className="rounded-lg border border-primary/20 bg-primary/5 p-4 flex items-start gap-3">
                 <Info className="h-5 w-5 text-primary mt-0.5 shrink-0" />
@@ -1635,7 +1640,7 @@ const Provisionen = () => {
           )}
 
           {/* ── Tippgeber Milestones Tab ── */}
-          {(isAdmin || isTippgeber) && (
+          {!isFibu && (isAdmin || isTippgeber) && (
             <TabsContent value="milestones" className="mt-4">
               <Card>
                 <CardHeader>

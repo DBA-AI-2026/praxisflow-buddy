@@ -20,10 +20,11 @@ export const ROLE_PRIORITY: readonly AppRole[] = [
   "sales_partner",
   "user",
   "tippgeber",
+  "fibu",
 ] as const;
 
 /** Menschlich lesbare Labels für Rollen-Badges. */
-export const ROLE_LABELS: Record<Exclude<AppRole, "fibu">, string> = {
+export const ROLE_LABELS: Record<AppRole, string> = {
   admin: "Administrator",
   sales_lead: "Vertriebsleitung",
   regional_lead: "Regionalleiter",
@@ -31,6 +32,7 @@ export const ROLE_LABELS: Record<Exclude<AppRole, "fibu">, string> = {
   sales_partner: "Vertriebspartner",
   user: "Gebietsleiter",
   tippgeber: "Tippgeber",
+  fibu: "Finanzbuchhaltung",
 };
 
 /**
@@ -79,4 +81,14 @@ export function groupRolesByUser<T extends string>(
     acc[uid] = sortRolesByPriority(acc[uid]);
   }
   return acc;
+}
+
+/** Role-aware login target; route access remains enforced by ProtectedRoute. */
+export function getLoginRoute(roles: readonly AppRole[]): string {
+  const primary = pickPrimaryRole(roles);
+  return primary === "fibu" ? "/buchhaltung" : primary === "tippgeber" ? "/tipp-leads" : "/";
+}
+
+export function requiresMfa(roles: readonly AppRole[]): boolean {
+  return roles.some((role) => ["admin", "sales_lead", "fibu"].includes(role));
 }

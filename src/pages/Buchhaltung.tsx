@@ -239,7 +239,7 @@ export default function Buchhaltung() {
   const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [includeInternal, setIncludeInternal] = useState(false);
   const { user } = useAuth();
-  const { isAdmin } = useUserRole();
+  const { isAdmin, isFibu } = useUserRole();
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -272,6 +272,7 @@ export default function Buchhaltung() {
   }, [contractsLoaded]);
 
   const handleManualBilling = async () => {
+    if (!isAdmin) return;
     if (!billingContractId) return;
     setBillingLoading(true);
     try {
@@ -306,6 +307,7 @@ export default function Buchhaltung() {
   const testContracts = activeContracts.filter((c) => /test/i.test(c.customer_name || ""));
 
   const handleSeedTestUsage = async () => {
+    if (!isAdmin) return;
     if (!seedContractId || seedQuantity <= 0) return;
     setSeedLoading(true);
     try {
@@ -367,6 +369,7 @@ export default function Buchhaltung() {
   }, [interimContractId]);
 
   const handleInterimInvoice = async () => {
+    if (!isAdmin) return;
     if (!interimContractId) return;
     setInterimLoading(true);
     try {
@@ -438,6 +441,7 @@ export default function Buchhaltung() {
   const isConnected = settings?.is_connected ?? false;
 
   const handleConnect = async () => {
+    if (!isAdmin) return;
     const success = await connect(lexwareApiKey);
     if (success) setLexwareApiKey("");
   };
@@ -465,6 +469,7 @@ export default function Buchhaltung() {
   };
 
   const handleExport = async () => {
+    if (!isAdmin) return;
     setPreviewOpen(false);
     await exportData(exportType, exportDateFrom, exportDateTo);
   };
@@ -633,6 +638,7 @@ export default function Buchhaltung() {
   // ── FiBu event mutations ──
   const approveEventMutation = useMutation({
     mutationFn: async (eventId: string) => {
+      if (!isAdmin) throw new Error("Keine Berechtigung");
       const { error } = await supabase
         .from("fibu_events" as any)
         .update({ status: "approved" })
@@ -654,6 +660,7 @@ export default function Buchhaltung() {
 
   const blockEventMutation = useMutation({
     mutationFn: async (eventId: string) => {
+      if (!isAdmin) throw new Error("Keine Berechtigung");
       const { error } = await supabase
         .from("fibu_events" as any)
         .update({ export_status: "blocked" })
@@ -673,6 +680,7 @@ export default function Buchhaltung() {
 
   const createCorrectionMutation = useMutation({
     mutationFn: async ({ originalId, reason }: { originalId: string; reason: string }) => {
+      if (!isAdmin) throw new Error("Keine Berechtigung");
       // Mark original as corrected
       await supabase.from("fibu_events" as any).update({ status: "corrected" }).eq("id", originalId);
       // Load original for copying
@@ -720,6 +728,7 @@ export default function Buchhaltung() {
 
   // ── FiBu batch export ──
   const handleFibuExport = async () => {
+    if (!isAdmin) return;
     setExportConfirmOpen(false);
     if (exportableFibuEvents.length === 0) {
       toast({ title: "Keine exportierbaren Vorfälle", description: "Nur Vorfälle mit Status 'Freigegeben' und Exportstatus 'Offen' können exportiert werden." });
@@ -920,7 +929,7 @@ export default function Buchhaltung() {
   return (
     <MainLayout title="Buchhaltung" subtitle="FiBu-Vorbereitung, Buchungssätze und kontrollierte Übergabe an die Finanzbuchhaltung">
       {/* Export Preview Dialog (Lexware) */}
-      <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
+      <Dialog open={isAdmin && previewOpen} onOpenChange={setPreviewOpen}>
         <DialogContent className="max-w-4xl max-h-[90vh]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Eye className="h-5 w-5" />Export-Vorschau</DialogTitle>
@@ -984,7 +993,7 @@ export default function Buchhaltung() {
       </Dialog>
 
       {/* FiBu Export Confirm Dialog */}
-      <Dialog open={exportConfirmOpen} onOpenChange={setExportConfirmOpen}>
+      <Dialog open={isAdmin && exportConfirmOpen} onOpenChange={setExportConfirmOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-primary" />FiBu-Export bestätigen</DialogTitle>
@@ -1016,7 +1025,7 @@ export default function Buchhaltung() {
       </Dialog>
 
       {/* Correction Dialog */}
-      <Dialog open={correctionDialogOpen} onOpenChange={setCorrectionDialogOpen}>
+      <Dialog open={isAdmin && correctionDialogOpen} onOpenChange={setCorrectionDialogOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Korrekturvorfall erstellen</DialogTitle>
@@ -1044,7 +1053,7 @@ export default function Buchhaltung() {
       </Dialog>
 
       {/* Manual Billing Dialog */}
-      <Dialog open={billingDialogOpen} onOpenChange={(open) => {
+      <Dialog open={isAdmin && billingDialogOpen} onOpenChange={(open) => {
         setBillingDialogOpen(open);
         if (open) loadActiveContracts();
       }}>
@@ -1178,13 +1187,13 @@ export default function Buchhaltung() {
             <Receipt className="h-4 w-4 mr-2" />Zwischenabrechnung jetzt
           </Button>
         )}
-        <Button variant="outline" size="sm" onClick={() => { loadActiveContracts(); setBillingDialogOpen(true); }}>
+        {isAdmin && <Button variant="outline" size="sm" onClick={() => { loadActiveContracts(); setBillingDialogOpen(true); }}>
           <Receipt className="h-4 w-4 mr-2" />Abrechnung auslösen
-        </Button>
+        </Button>}
       </div>
 
       {/* Test-Verbrauch Dialog (Admin, nur Test-Verträge) */}
-      <Dialog open={seedDialogOpen} onOpenChange={(open) => {
+      <Dialog open={isAdmin && seedDialogOpen} onOpenChange={(open) => {
         setSeedDialogOpen(open);
         if (open) loadActiveContracts();
       }}>
@@ -1231,7 +1240,7 @@ export default function Buchhaltung() {
       </Dialog>
 
       {/* Zwischenabrechnung Dialog (Admin) */}
-      <Dialog open={interimDialogOpen} onOpenChange={(open) => {
+      <Dialog open={isAdmin && interimDialogOpen} onOpenChange={(open) => {
         setInterimDialogOpen(open);
         if (open) loadActiveContracts();
         if (!open) { setInterimContractId(""); setInterimPreview(null); }
@@ -1301,9 +1310,9 @@ export default function Buchhaltung() {
           <TabsTrigger value="export-protokoll" className="flex items-center gap-1.5">
             <History className="h-3.5 w-3.5" />Export-Protokoll
           </TabsTrigger>
-          <TabsTrigger value="integrationen" className="flex items-center gap-1.5">
+          {isAdmin && !isFibu && <TabsTrigger value="integrationen" className="flex items-center gap-1.5">
             <Link2 className="h-3.5 w-3.5" />Integrationen
-          </TabsTrigger>
+          </TabsTrigger>}
         </TabsList>
 
         {/* ── Erlöse ── */}
@@ -1458,15 +1467,15 @@ export default function Buchhaltung() {
                 </p>
               </div>
               <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={() => setCsvImportOpen(true)}>
+                {isAdmin && <Button variant="outline" size="sm" onClick={() => setCsvImportOpen(true)}>
                   <Upload className="h-4 w-4 mr-2" />CSV-Import
-                </Button>
+                </Button>}
                 <Button variant="outline" size="sm" onClick={exportCosts}>
                   <Download className="h-4 w-4 mr-2" />CSV Direktexport (Legacy)
                 </Button>
-                <Button size="sm" onClick={() => setCostDialogOpen(true)}>
+                {isAdmin && <Button size="sm" onClick={() => setCostDialogOpen(true)}>
                   <Plus className="h-4 w-4 mr-2" />Kostenposten
-                </Button>
+                </Button>}
               </div>
             </div>
             <div className="overflow-x-auto">
@@ -1535,7 +1544,7 @@ export default function Buchhaltung() {
                     <SelectItem value="blocked">Gesperrt</SelectItem>
                   </SelectContent>
                 </Select>
-                {exportableFibuEvents.length > 0 && (
+                {isAdmin && !isFibu && exportableFibuEvents.length > 0 && (
                   <Button size="sm" onClick={() => setExportConfirmOpen(true)}>
                     <Download className="h-4 w-4 mr-2" />
                     {exportableFibuEvents.length} exportieren
@@ -1582,7 +1591,7 @@ export default function Buchhaltung() {
                         <TableCell><FibuExportStatusBadge exportStatus={e.export_status} /></TableCell>
                         <TableCell>
                           <div className="flex gap-1">
-                            {e.status === "draft" && (
+                            {isAdmin && e.status === "draft" && (
                               <Button
                                 variant="ghost" size="sm"
                                 className="h-7 px-2 text-xs text-primary"
@@ -1593,7 +1602,7 @@ export default function Buchhaltung() {
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                               </Button>
                             )}
-                            {e.status === "approved" && e.export_status === "open" && (
+                            {isAdmin && e.status === "approved" && e.export_status === "open" && (
                               <Button
                                 variant="ghost" size="sm"
                                 className="h-7 px-2 text-xs text-amber-600"
@@ -1604,7 +1613,7 @@ export default function Buchhaltung() {
                                 <Ban className="h-3.5 w-3.5" />
                               </Button>
                             )}
-                            {e.status !== "corrected" && e.status !== "cancelled" && e.export_status !== "exported" && (
+                            {isAdmin && e.status !== "corrected" && e.status !== "cancelled" && e.export_status !== "exported" && (
                               <Button
                                 variant="ghost" size="sm"
                                 className="h-7 px-2 text-xs text-muted-foreground"
@@ -1733,7 +1742,7 @@ export default function Buchhaltung() {
         </TabsContent>
 
         {/* ── Integrationen (Lexware / DATEV) ── */}
-        <TabsContent value="integrationen" className="mt-4 space-y-6">
+        {isAdmin && !isFibu && <TabsContent value="integrationen" className="mt-4 space-y-6">
           {lexLoading ? (
             <div className="flex items-center justify-center h-64"><Loader2 className="h-8 w-8 animate-spin text-muted-foreground" /></div>
           ) : (
@@ -1901,11 +1910,11 @@ export default function Buchhaltung() {
               </TabsContent>
             </Tabs>
           )}
-        </TabsContent>
+        </TabsContent>}
       </Tabs>
 
-      <CostDialog open={costDialogOpen} onOpenChange={setCostDialogOpen} userId={user?.id} onSuccess={() => queryClient.invalidateQueries({ queryKey: ["accounting-costs"] })} />
-      <CsvCostImportDialog open={csvImportOpen} onOpenChange={setCsvImportOpen} userId={user?.id} onSuccess={() => queryClient.invalidateQueries({ queryKey: ["accounting-costs"] })} />
+      <CostDialog open={isAdmin && costDialogOpen} onOpenChange={setCostDialogOpen} userId={user?.id} onSuccess={() => queryClient.invalidateQueries({ queryKey: ["accounting-costs"] })} />
+      <CsvCostImportDialog open={isAdmin && csvImportOpen} onOpenChange={setCsvImportOpen} userId={user?.id} onSuccess={() => queryClient.invalidateQueries({ queryKey: ["accounting-costs"] })} />
     </MainLayout>
   );
 }
