@@ -54,3 +54,12 @@
 - [x] Nach Deploy verwalteten täglichen Zeitplan 12:00 UTC erstellt (Job 24); bestehende Jobs unverändert geprüft.
 - [x] Publish angefordert für https://sales.hfx-honorarfuchs.de; Code-Sicherung per Commit, GitHub-Sync nicht separat einsehbar. STOPP zur Verifikation.
 - Folgepunkt (nicht bauen): Vor dem ersten kostenpflichtigen Kündiger fehlgeschlagene Vormonatsabrechnung berücksichtigen.
+
+# Auftrag B — Rolle fibu und Konten ohne aktive Rolle
+
+- [x] Bestandsbericht geliefert; Nachtrag zu Exporten aufgenommen, kein Bau freigegeben.
+- [ ] Phase 1: separate Enum- und SELECT-Policy-Migrationen; wartet auf ausdrückliche Freigabe.
+- [ ] Phase 2: Frontend erst nach Abnahme Phase 1; Login-Ziel und persönliche Kontoseiten noch zu klären.
+- Vorgabe für Phase 2: `/export` nicht für `fibu` freigeben; Attrappe (Downloadmeldung ohne Datei) nur benennen, nicht anfassen.
+- Vorgabe für Phase 2: In Buchhaltung die drei direkten CSV-Exporte Erlöse, Provisionen und Kosten für `fibu` sichtbar lassen.
+- Vorgabe für Phase 2: Schreibenden FiBu-Stapelexport (Exportnummer und Status „exportiert“) für `fibu` vorerst ausblenden; spätere Freigabe als eigener Auftrag.
