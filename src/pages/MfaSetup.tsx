@@ -1,10 +1,9 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, ShieldCheck, ShieldOff, Copy, Check } from "lucide-react";
+import { Loader2, ShieldCheck, Copy, Check, AlertTriangle, RotateCcw } from "lucide-react";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { REGEXP_ONLY_DIGITS } from "input-otp";
 
@@ -13,22 +12,65 @@ interface MfaSetupProps {
   onCancel?: () => void;
 }
 
+function buildFriendlyName(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const date = `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()}`;
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  return `HFX ${date} ${time}`;
+}
+
+function mapEnrollErrorToGerman(err: unknown): string {
+  const raw = err instanceof Error ? err.message.toLowerCase() : "";
+  if (raw.includes("network") || raw.includes("fetch") || raw.includes("timeout")) {
+    return "Keine Verbindung zum Server. Bitte prüfen Sie Ihre Internetverbindung und starten Sie die Einrichtung neu.";
+  }
+  if (raw.includes("session") || raw.includes("jwt") || raw.includes("unauthorized") || raw.includes("authenticated")) {
+    return "Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an und versuchen Sie es noch einmal.";
+  }
+  if (raw.includes("maximum") || raw.includes("limit") || raw.includes("already exists") || raw.includes("friendly name")) {
+    return "Eine frühere unvollständige 2FA-Einrichtung blockiert den Vorgang. Bitte starten Sie die Einrichtung neu.";
+  }
+  return "Die 2FA-Einrichtung konnte nicht gestartet werden. Bitte starten Sie den Vorgang neu.";
+}
+
 export function MfaSetup({ onComplete, onCancel }: MfaSetupProps) {
-  const [step, setStep] = useState<"enroll" | "verify" | "done">("enroll");
+  const [step, setStep] = useState<"enroll" | "verify" | "done" | "error">("enroll");
   const [qrCode, setQrCode] = useState("");
   const [secret, setSecret] = useState("");
   const [factorId, setFactorId] = useState("");
   const [otp, setOtp] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [enrollError, setEnrollError] = useState("");
   const [copied, setCopied] = useState(false);
+  const didInitRef = useRef(false);
   const { toast } = useToast();
 
   const startEnrollment = async () => {
-    setIsLoading(true);
+    setStep("enroll");
+    setEnrollError("");
+    setQrCode("");
+    setSecret("");
+    setFactorId("");
+    setOtp("");
     try {
+      const { data: factorsData, error: listError } = await supabase.auth.mfa.listFactors();
+      if (listError) throw listError;
+
+      const allFactors = factorsData?.all ?? factorsData?.totp ?? [];
+      const unverifiedTotpFactors = allFactors.filter(
+        (factor) => factor.factor_type === "totp" && factor.status === "unverified"
+      );
+
+      for (const factor of unverifiedTotpFactors) {
+        const { error: unenrollError } = await supabase.auth.mfa.unenroll({ factorId: factor.id });
+        if (unenrollError) throw unenrollError;
+      }
+
       const { data, error } = await supabase.auth.mfa.enroll({
         factorType: "totp",
         issuer: "HFX Dashboard",
+        friendlyName: buildFriendlyName(),
       });
       if (error) throw error;
       setQrCode(data.totp.qr_code);
@@ -36,19 +78,14 @@ export function MfaSetup({ onComplete, onCancel }: MfaSetupProps) {
       setFactorId(data.id);
       setStep("verify");
     } catch (err: unknown) {
-      toast({
-        title: "Fehler",
-        description: err instanceof Error ? err.message : "2FA konnte nicht eingerichtet werden.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsLoading(false);
+      setEnrollError(mapEnrollErrorToGerman(err));
+      setStep("error");
     }
   };
 
   const verifyOtp = async () => {
     if (otp.length !== 6) return;
-    setIsLoading(true);
+    setIsVerifying(true);
     try {
       const { data: challengeData, error: challengeError } = await supabase.auth.mfa.challenge({ factorId });
       if (challengeError) throw challengeError;
@@ -71,21 +108,31 @@ export function MfaSetup({ onComplete, onCancel }: MfaSetupProps) {
       });
       setOtp("");
     } finally {
-      setIsLoading(false);
+      setIsVerifying(false);
     }
   };
 
   const copySecret = async () => {
-    await navigator.clipboard.writeText(secret);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast({
+        title: "Kopieren fehlgeschlagen",
+        description: "Der Schlüssel konnte nicht kopiert werden. Bitte markieren und kopieren Sie ihn manuell.",
+        variant: "destructive",
+      });
+    }
   };
 
   useEffect(() => {
-    if (step === "enroll") startEnrollment();
+    if (didInitRef.current) return;
+    didInitRef.current = true;
+    startEnrollment();
   }, []);
 
-  if (step === "enroll" || isLoading) {
+  if (step === "enroll") {
     return (
       <div className="flex items-center justify-center py-8">
         <Loader2 className="h-6 w-6 animate-spin text-primary" />
@@ -93,15 +140,40 @@ export function MfaSetup({ onComplete, onCancel }: MfaSetupProps) {
     );
   }
 
+  if (step === "error") {
+    return (
+      <div className="text-center py-6 space-y-4">
+        <div className="mx-auto w-14 h-14 bg-destructive/10 rounded-full flex items-center justify-center">
+          <AlertTriangle className="h-7 w-7 text-destructive" />
+        </div>
+        <div className="space-y-1">
+          <h3 className="text-base font-semibold text-foreground">Einrichtung fehlgeschlagen</h3>
+          <p className="text-sm text-muted-foreground">{enrollError}</p>
+        </div>
+        <div className="flex gap-2 pt-2">
+          {onCancel && (
+            <Button variant="outline" onClick={onCancel} className="flex-1">
+              Abbrechen
+            </Button>
+          )}
+          <Button onClick={startEnrollment} className="flex-1">
+            <RotateCcw className="h-4 w-4 mr-2" />
+            Neu starten
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   if (step === "done") {
     return (
       <div className="text-center py-6 space-y-4">
-      <div className="mx-auto w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center">
+        <div className="mx-auto w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center">
           <ShieldCheck className="h-8 w-8 text-primary" />
         </div>
         <h3 className="text-lg font-semibold text-foreground">2FA aktiviert</h3>
         <p className="text-sm text-muted-foreground">
-          Ihre zwei-Faktor-Authentifizierung ist jetzt aktiv.
+          Ihre Zwei-Faktor-Authentifizierung ist jetzt aktiv.
         </p>
       </div>
     );
@@ -112,7 +184,7 @@ export function MfaSetup({ onComplete, onCancel }: MfaSetupProps) {
       <div className="space-y-2">
         <h3 className="text-base font-semibold text-foreground">Authenticator-App einrichten</h3>
         <p className="text-sm text-muted-foreground">
-          Scannen Sie den QR-Code mit einer Authenticator-App (z.B. Google Authenticator, Authy).
+          Scannen Sie den Code mit einer Authenticator-App, z. B. Microsoft Authenticator oder Google Authenticator. Auf dem iPhone können Sie auch die Kamera nutzen: Wenn die Passwörter-App fragt, wo der Code gespeichert werden soll, wählen Sie ‚Neuer Eintrag‘ und vergeben Sie den Namen ‚HFX Dashboard‘. Danach geben Sie hier den 6-stelligen Code ein.
         </p>
       </div>
 
@@ -155,12 +227,12 @@ export function MfaSetup({ onComplete, onCancel }: MfaSetupProps) {
 
       <div className="flex gap-2 pt-2">
         {onCancel && (
-          <Button variant="outline" onClick={onCancel} className="flex-1">
+          <Button variant="outline" onClick={onCancel} disabled={isVerifying} className="flex-1">
             Abbrechen
           </Button>
         )}
-        <Button onClick={verifyOtp} disabled={otp.length !== 6 || isLoading} className="flex-1">
-          {isLoading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
+        <Button onClick={verifyOtp} disabled={otp.length !== 6 || isVerifying} className="flex-1">
+          {isVerifying ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
           Bestätigen & Aktivieren
         </Button>
       </div>
