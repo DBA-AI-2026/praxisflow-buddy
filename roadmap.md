@@ -57,9 +57,16 @@
 
 # Auftrag B — Rolle fibu und Konten ohne aktive Rolle
 
-- [x] Bestandsbericht geliefert; Nachtrag zu Exporten aufgenommen, kein Bau freigegeben.
-- [ ] Phase 1: separate Enum- und SELECT-Policy-Migrationen; wartet auf ausdrückliche Freigabe.
-- [ ] Phase 2: Frontend erst nach Abnahme Phase 1; Login-Ziel und persönliche Kontoseiten noch zu klären.
+- [x] Bestandsbericht geliefert; Phase 1 mit Ergänzung usage_charges freigegeben.
+- [x] Phase 1: 0012_add_fibu_role.sql und 0013_fibu_select_policies.sql angewendet; sieben reine SELECT-Regeln live bestätigt, bestehende Policies bytegleich unverändert; 44 isolierte Migrationstests bestanden. STOPP zur Abnahme, kein Publish und keine Rollenzuweisung.
+- Phase 1 Kompatibilität: Automatisch aktualisierte Typen; in roles.ts, Sidebar.tsx und admin/Users.tsx jeweils nur Record-Typ für noch nicht im Frontend freigegebene fibu-Rolle angepasst; kein Laufzeitverhalten geändert. Build OK.
+- Benannt, nicht geändert: Bestehende contracts-UPDATE-Policy erlaubt Erstellern Änderungen unabhängig von der Rolle (auch fibu nach späterer Zuweisung); diese Migration fügt keine Schreibrechte hinzu, entzieht aber keine vorhandenen. Sieben Performance-Hinweise wegen überlappender SELECT-Policies bleiben unverändert.
+- [ ] Phase 2: Frontend erst nach Abnahme Phase 1; noch nicht freigegeben.
+- Vorgabe für Phase 2: Seiten /buchhaltung, /rechnungen, /vertrieb/provisionen, /sicherheit und /mein-konto; Login-Ziel /buchhaltung; Pflicht-2FA und Label „Finanzbuchhaltung“.
+- Vorgabe für Phase 2: Alle schreibenden Knöpfe in Buchhaltung.tsx und Rechnungen.tsx nur mit echter isAdmin-Prüfung (jede Nicht-Admin-Rolle); Lexware-Tab für fibu unsichtbar; useLexwareIntegration ruft get-settings nur für Admins auf.
+- Vorgabe für Phase 2: Jede Sektion auf vollständige Lesbarkeit prüfen und Ergebnis berichten; unvollständig lesbare Sektionen ausblenden (insbesondere Abschlussprovisionsvorschau, Provisionsprognose, Tippgeber-Meilensteine).
+- Vorgabe für Phase 2: „Rolle zuweisen“ reaktiviert vorhandene inaktive Rollen-Zeilen mit is_active=true statt INSERT; Protokoll ROLE_GRANT.
+- Vorgabe für Phase 2: Reiter „Ohne aktive Rolle“ zeigt nur früher berechtigte Konten ohne aktive Rolle mit Name, E-Mail, letzter Anmeldung, früherer Rolle und bestehender Zuweisungsaktion; Hauptliste unverändert, Konten ohne jemals vorhandene Rolle ausgeschlossen.
 - Vorgabe für Phase 2: `/export` nicht für `fibu` freigeben; Attrappe (Downloadmeldung ohne Datei) nur benennen, nicht anfassen.
 - Vorgabe für Phase 2: In Buchhaltung die drei direkten CSV-Exporte Erlöse, Provisionen und Kosten für `fibu` sichtbar lassen.
 - Vorgabe für Phase 2: Schreibenden FiBu-Stapelexport (Exportnummer und Status „exportiert“) für `fibu` vorerst ausblenden; spätere Freigabe als eigener Auftrag.

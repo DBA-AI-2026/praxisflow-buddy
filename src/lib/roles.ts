@@ -23,7 +23,7 @@ export const ROLE_PRIORITY: readonly AppRole[] = [
 ] as const;
 
 /** Menschlich lesbare Labels für Rollen-Badges. */
-export const ROLE_LABELS: Record<AppRole, string> = {
+export const ROLE_LABELS: Record<Exclude<AppRole, "fibu">, string> = {
   admin: "Administrator",
   sales_lead: "Vertriebsleitung",
   regional_lead: "Regionalleiter",

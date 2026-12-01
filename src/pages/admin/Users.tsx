@@ -68,7 +68,7 @@ interface UserGrouped {
   last_seen_at: string | null;
 }
 
-const roleConfig: Record<AppRole, { label: string; color: string }> = {
+const roleConfig: Record<Exclude<AppRole, "fibu">, { label: string; color: string }> = {
   admin: { label: "Admin", color: "bg-primary/10 text-primary" },
   vertragsabteilung: { label: "Vertragsabteilung", color: "bg-emerald-100 text-emerald-800" },
   sales_lead: { label: "Vertriebsleitung", color: "bg-violet-100 text-violet-800" },

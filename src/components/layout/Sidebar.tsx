@@ -177,7 +177,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const { role: userRole, actualRole } = useUserRole();
   const { previewRole, setPreviewRole, isPreviewActive } = useRolePreview();
 
-  const roleLabels: Record<AppRole, string> = {
+  const roleLabels: Record<Exclude<AppRole, "fibu">, string> = {
     admin: "Administrator",
     sales_lead: "Vertriebsleitung",
     regional_lead: "Regionalleiter",

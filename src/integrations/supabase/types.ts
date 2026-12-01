@@ -3285,6 +3285,7 @@ export type Database = {
         | "vertragsabteilung"
         | "regional_lead"
         | "tippgeber"
+        | "fibu"
       provider_registration_status:
         | "not_registered"
         | "invited"
@@ -3427,6 +3428,7 @@ export const Constants = {
         "vertragsabteilung",
         "regional_lead",
         "tippgeber",
+        "fibu",
       ],
       provider_registration_status: [
         "not_registered",

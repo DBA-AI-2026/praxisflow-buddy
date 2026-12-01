@@ -7,3 +7,4 @@
 - capture-lead creates the Qodia account before sending access mail and sends nothing to the lead on Qodia failure, so no lead ever holds unusable credentials.
 - Login email changes use a dedicated handler with caller-JWT/RLS reads before service-side customer reads, strict cross-table consistency checks, provider-first mutation and a single compensating provider call on database failure; one reusable dialog refreshes existing views without changing their field locks.
 - The lifecycle sweep uses managed cron authentication and writes FiBu, then customer history, then a conditional status update; this keeps partial failures eligible for retry without changing existing status-action code.
+- Role-enum extensions and policies using the new value run in separate migrations; permission regression tests execute those migrations in isolated PGlite to verify read access without adding write access.

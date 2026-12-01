@@ -85,6 +85,20 @@
       "when": 1794232296603,
       "tag": "0011_clear_lead_credentials_passwords",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796124834997,
+      "tag": "0012_add_fibu_role",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796124848328,
+      "tag": "0013_fibu_select_policies",
+      "breakpoints": true
     }
   ]
 }
