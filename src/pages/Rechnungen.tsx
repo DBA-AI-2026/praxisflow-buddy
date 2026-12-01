@@ -66,6 +66,11 @@ import { generateInvoicePdf } from "@/lib/generateInvoicePdf";
 import { generateInvoicePdfV2 } from "@/lib/generateInvoicePdfV2";
 import { openPdfBlob } from "@/lib/openPdfBlob";
 import { INVOICE_STATUS_CONFIG } from "@/lib/invoiceStatus";
+import {
+  canMarkInvoiceAsPaid,
+  formatInvoiceDbError,
+  isForbiddenTestCustomerNumber,
+} from "@/lib/invoiceErrors";
 
 interface InvoicePosition {
   description: string;
@@ -130,7 +135,29 @@ interface UsageCharge {
   invoice_id: string | null;
 }
 
+interface InvoiceStatusLogEntry {
+  id: string;
+  invoice_id: string;
+  old_status: string | null;
+  new_status: string;
+  changed_at: string;
+  changed_by_label: string;
+  source: string;
+  note: string | null;
+}
+
+interface InvoiceNumberGap {
+  id: string;
+  invoice_number: string;
+  period_description: string;
+  reason: string;
+  recorded_at: string;
+  recorded_by_label: string;
+}
+
 const STATUS_CONFIG = INVOICE_STATUS_CONFIG;
+
+const getTodayIso = () => new Date().toISOString().split("T")[0];
 
 const EMPTY_POSITION: InvoicePosition = { description: "", quantity: 1, unit_price: 0 };
 
@@ -142,7 +169,8 @@ function calcAmounts(positions: InvoicePosition[], taxRate: number) {
 
 export default function Rechnungen() {
   const { toast } = useToast();
-  const { isAdmin } = useUserRole();
+  const { isAdmin, isFibu } = useUserRole();
+  const canReadGaps = isAdmin || isFibu;
   const [searchParams] = useSearchParams();
   // Deep-Link aus der Dashboard-Kachel: /rechnungen?status=zahlung_fehlgeschlagen
   const statusParam = searchParams.get("status");
@@ -153,6 +181,10 @@ export default function Rechnungen() {
   const [usageCharges, setUsageCharges] = useState<UsageCharge[]>([]);
   const [usageLoading, setUsageLoading] = useState(true);
   const [invoicingChargeId, setInvoicingChargeId] = useState<string | null>(null);
+  const [numberGaps, setNumberGaps] = useState<InvoiceNumberGap[]>([]);
+  const [gapsLoading, setGapsLoading] = useState(false);
+  const [statusLog, setStatusLog] = useState<InvoiceStatusLogEntry[]>([]);
+  const [statusLogLoading, setStatusLogLoading] = useState(false);
 
   // Ungeklaert resolve dialog
   const [resolveCharge, setResolveCharge] = useState<UsageCharge | null>(null);
@@ -167,7 +199,7 @@ export default function Rechnungen() {
   // Dialog states
   const [showCreate, setShowCreate] = useState(false);
   const [showDetail, setShowDetail] = useState<Invoice | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<Invoice | null>(null);
+  const [markPaidTarget, setMarkPaidTarget] = useState<Invoice | null>(null);
   const [retryTarget, setRetryTarget] = useState<Invoice | null>(null);
 
   const [sendingId, setSendingId] = useState<string | null>(null);
@@ -184,7 +216,7 @@ export default function Rechnungen() {
     adresse: "",
     plz: "",
     ort: "",
-    invoice_date: new Date().toISOString().split("T")[0],
+    invoice_date: getTodayIso(),
     due_date: "",
     tax_rate: 19,
     notes: "",
@@ -227,11 +259,49 @@ export default function Rechnungen() {
     setUsageLoading(false);
   };
 
+  const fetchNumberGaps = async () => {
+    if (!canReadGaps) return;
+    setGapsLoading(true);
+    const { data, error } = await (supabase as any)
+      .from("invoice_number_gaps")
+      .select("id, invoice_number, period_description, reason, recorded_at, recorded_by_label")
+      .order("invoice_number", { ascending: true });
+    if (!error && data) setNumberGaps(data as InvoiceNumberGap[]);
+    setGapsLoading(false);
+  };
+
+  const fetchStatusLog = async (invoiceId: string) => {
+    setStatusLogLoading(true);
+    const { data, error } = await (supabase as any)
+      .from("invoice_status_log")
+      .select("id, invoice_id, old_status, new_status, changed_at, changed_by_label, source, note")
+      .eq("invoice_id", invoiceId)
+      .order("changed_at", { ascending: true });
+    if (!error && data) {
+      setStatusLog(data as InvoiceStatusLogEntry[]);
+    } else {
+      setStatusLog([]);
+    }
+    setStatusLogLoading(false);
+  };
+
   useEffect(() => {
     fetchInvoices();
     fetchContracts();
     fetchUsageCharges();
   }, []);
+
+  useEffect(() => {
+    if (canReadGaps) fetchNumberGaps();
+  }, [canReadGaps]);
+
+  useEffect(() => {
+    if (showDetail?.id) {
+      fetchStatusLog(showDetail.id);
+    } else {
+      setStatusLog([]);
+    }
+  }, [showDetail?.id]);
 
   const handleContractSelect = (contractId: string) => {
     const c = contracts.find((x) => x.id === contractId);
@@ -284,6 +354,14 @@ export default function Rechnungen() {
       toast({ title: "Fehlende Pflichtfelder", description: "Bitte Kundennamen eingeben.", variant: "destructive" });
       return;
     }
+    if (isForbiddenTestCustomerNumber(form.customer_number)) {
+      toast({
+        title: "Ungültige Kundennummer",
+        description: "Kundennummern mit TEST-HARNESS sind für manuelle Rechnungen nicht zulässig.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (positions.some((p) => !p.description.trim())) {
       toast({ title: "Fehlende Positionen", description: "Bitte alle Beschreibungen ausfüllen.", variant: "destructive" });
       return;
@@ -291,6 +369,7 @@ export default function Rechnungen() {
     setSubmitting(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
+      const todayIso = getTodayIso();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const { error } = await (supabase as any).from("invoices").insert({
         contract_id: form.contract_id || null,
@@ -305,7 +384,7 @@ export default function Rechnungen() {
         tax_rate: form.tax_rate,
         tax_amount,
         gross_amount,
-        invoice_date: form.invoice_date,
+        invoice_date: todayIso,
         due_date: form.due_date || null,
         notes: form.notes || null,
         created_by: user?.id,
@@ -316,7 +395,7 @@ export default function Rechnungen() {
       resetForm();
       fetchInvoices();
     } catch (e: any) {
-      toast({ title: "Fehler", description: e.message, variant: "destructive" });
+      toast({ title: "Fehler", description: formatInvoiceDbError(e), variant: "destructive" });
     } finally {
       setSubmitting(false);
     }
@@ -326,7 +405,7 @@ export default function Rechnungen() {
     setForm({
       contract_id: "", customer_name: "", customer_number: "", rechnungs_email: "",
       adresse: "", plz: "", ort: "",
-      invoice_date: new Date().toISOString().split("T")[0],
+      invoice_date: getTodayIso(),
       due_date: "", tax_rate: 19, notes: "",
     });
     setPositions([{ ...EMPTY_POSITION }]);
@@ -341,7 +420,11 @@ export default function Rechnungen() {
     }
     // If email changed, save it first
     if (overrideEmail && overrideEmail !== invoice.rechnungs_email) {
-      await supabase.from("invoices").update({ rechnungs_email: overrideEmail }).eq("id", invoice.id);
+      const { error: emailSaveErr } = await supabase.from("invoices").update({ rechnungs_email: overrideEmail }).eq("id", invoice.id);
+      if (emailSaveErr) {
+        toast({ title: "E-Mail konnte nicht gespeichert werden", description: formatInvoiceDbError(emailSaveErr), variant: "destructive" });
+        return;
+      }
       invoice = { ...invoice, rechnungs_email: overrideEmail };
     }
     setSendingId(invoice.id);
@@ -390,27 +473,32 @@ export default function Rechnungen() {
     }
   };
 
-  const handleStatusChange = async (invoice: Invoice, newStatus: string) => {
-    if (!isAdmin) return;
-    setSavingId(invoice.id);
-    const { error } = await supabase.from("invoices").update({ status: newStatus }).eq("id", invoice.id);
-    if (!error) {
-      toast({ title: "Status geändert" });
-      fetchInvoices();
-      if (showDetail) setShowDetail({ ...showDetail, status: newStatus });
+  const handleMarkAsPaid = async () => {
+    if (!isAdmin || !markPaidTarget) return;
+    if (!canMarkInvoiceAsPaid(markPaidTarget.status)) {
+      setMarkPaidTarget(null);
+      return;
     }
-    setSavingId(null);
-  };
-
-  const handleDelete = async () => {
-    if (!isAdmin) return;
-    if (!deleteTarget) return;
-    const { error } = await supabase.from("invoices").delete().eq("id", deleteTarget.id);
-    if (!error) {
-      toast({ title: "Rechnung gelöscht" });
+    const target = markPaidTarget;
+    setMarkPaidTarget(null);
+    setSavingId(target.id);
+    try {
+      const { error } = await supabase.from("invoices").update({ status: "bezahlt" }).eq("id", target.id);
+      if (error) {
+        toast({ title: "Statusänderung abgelehnt", description: formatInvoiceDbError(error), variant: "destructive" });
+        return;
+      }
+      toast({ title: "Als bezahlt markiert", description: `Rechnung ${target.invoice_number} wurde als bezahlt markiert.` });
       fetchInvoices();
+      if (showDetail?.id === target.id) {
+        setShowDetail({ ...showDetail, status: "bezahlt" });
+        fetchStatusLog(target.id);
+      }
+    } catch (e: unknown) {
+      toast({ title: "Statusänderung abgelehnt", description: formatInvoiceDbError(e), variant: "destructive" });
+    } finally {
+      setSavingId(null);
     }
-    setDeleteTarget(null);
   };
 
   // Einzug wiederholen (admin-only). Beliebig oft drückbar, kein Zähler, keine Sperre.
@@ -565,7 +653,7 @@ export default function Rechnungen() {
       fetchInvoices();
       fetchUsageCharges();
     } catch (e: any) {
-      toast({ title: "Fehler", description: e.message, variant: "destructive" });
+      toast({ title: "Fehler", description: formatInvoiceDbError(e), variant: "destructive" });
     } finally {
       setInvoicingChargeId(null);
     }
@@ -613,6 +701,15 @@ export default function Rechnungen() {
                 <Badge variant="destructive" className="ml-1 h-5 px-1.5 text-xs">{usageStats.pending}</Badge>
               )}
             </TabsTrigger>
+            {canReadGaps && (
+              <TabsTrigger value="nummernluecken" className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4" />
+                Nummernlücken
+                {numberGaps.length > 0 && (
+                  <Badge variant="outline" className="ml-1 h-5 px-1.5 text-xs">{numberGaps.length}</Badge>
+                )}
+              </TabsTrigger>
+            )}
           </TabsList>
 
           {/* ── Rechnungen Tab ── */}
@@ -743,11 +840,6 @@ export default function Rechnungen() {
                                 </Button>
                               )}
 
-                              {isAdmin && inv.status === "entwurf" && (
-                                <Button variant="ghost" size="icon" onClick={() => setDeleteTarget(inv)} title="Löschen">
-                                  <Trash2 className="h-4 w-4 text-destructive" />
-                                </Button>
-                              )}
                             </div>
                           </TableCell>
                         </TableRow>
@@ -913,6 +1005,61 @@ export default function Rechnungen() {
               </CardContent>
             </Card>
           </TabsContent>
+
+          {/* ── Nummernlücken Tab (nur lesend, Admin & Fibu) ── */}
+          {canReadGaps && (
+            <TabsContent value="nummernluecken" className="space-y-4 mt-4">
+              <Card>
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="text-base">Dokumentierte Nummernlücken</CardTitle>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Unveränderbares Prüfprotokoll fehlender Rechnungsnummern (nur lesend).
+                      </p>
+                    </div>
+                    <Button variant="outline" size="icon" onClick={fetchNumberGaps} title="Aktualisieren">
+                      <RefreshCw className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Rechnungsnummer</TableHead>
+                        <TableHead>Zeitraum</TableHead>
+                        <TableHead>Begründung</TableHead>
+                        <TableHead>Erfasst am</TableHead>
+                        <TableHead>Erfasst von</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {gapsLoading ? (
+                        <TableRow>
+                          <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">Laden...</TableCell>
+                        </TableRow>
+                      ) : numberGaps.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
+                            Keine Nummernlücken protokolliert.
+                          </TableCell>
+                        </TableRow>
+                      ) : numberGaps.map((gap) => (
+                        <TableRow key={gap.id}>
+                          <TableCell className="font-mono font-medium">{gap.invoice_number}</TableCell>
+                          <TableCell>{gap.period_description}</TableCell>
+                          <TableCell>{gap.reason}</TableCell>
+                          <TableCell>{new Date(gap.recorded_at).toLocaleString("de-DE")}</TableCell>
+                          <TableCell>{gap.recorded_by_label}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            </TabsContent>
+          )}
         </Tabs>
       </div>
 
@@ -972,7 +1119,8 @@ export default function Rechnungen() {
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Rechnungsdatum *</Label>
-                <Input type="date" value={form.invoice_date} onChange={(e) => setForm((f) => ({ ...f, invoice_date: e.target.value }))} />
+                <Input type="date" value={form.invoice_date} readOnly disabled />
+                <p className="text-xs text-muted-foreground">Fest auf das heutige Datum gesetzt.</p>
               </div>
               <div className="space-y-2">
                 <Label>Fälligkeitsdatum</Label>
@@ -1142,25 +1290,56 @@ export default function Rechnungen() {
                 <div className="flex justify-between font-bold text-base border-t pt-1 mt-1"><span>Brutto:</span><span>{Number(showDetail.gross_amount).toFixed(2)} €</span></div>
               </div>
 
-              {/* Status change */}
-              {isAdmin ? <div className="flex items-center gap-3">
-                <Label className="whitespace-nowrap">Status ändern:</Label>
-                <Select
-                  value={showDetail.status}
-                  onValueChange={(v) => handleStatusChange(showDetail, v)}
-                  disabled={savingId === showDetail.id}
-                >
-                  <SelectTrigger className="w-40">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="entwurf">Entwurf</SelectItem>
-                    <SelectItem value="versendet">Versendet</SelectItem>
-                    <SelectItem value="bezahlt">Bezahlt</SelectItem>
-                    <SelectItem value="storniert">Storniert</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div> : <Badge variant="outline">{STATUS_CONFIG[showDetail.status]?.label ?? showDetail.status}</Badge>}
+              {/* Status + einzige manuelle Aktion */}
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm text-muted-foreground">Status:</span>
+                  <Badge variant={STATUS_CONFIG[showDetail.status]?.variant ?? "outline"}>
+                    {STATUS_CONFIG[showDetail.status]?.label ?? showDetail.status}
+                  </Badge>
+                </div>
+                {isAdmin && canMarkInvoiceAsPaid(showDetail.status) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setMarkPaidTarget(showDetail)}
+                    disabled={savingId === showDetail.id}
+                    className="gap-1.5"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Als bezahlt markieren
+                  </Button>
+                )}
+              </div>
+
+              {/* Statusverlauf aus invoice_status_log */}
+              <div className="border-t pt-3 space-y-2">
+                <div className="text-sm font-medium">Statusverlauf</div>
+                {statusLogLoading ? (
+                  <p className="text-xs text-muted-foreground">Statusverlauf wird geladen…</p>
+                ) : statusLog.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">Noch keine Statusänderungen protokolliert.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {statusLog.map((entry) => {
+                      const fromLabel = entry.old_status ? (STATUS_CONFIG[entry.old_status]?.label ?? entry.old_status) : "—";
+                      const toLabel = STATUS_CONFIG[entry.new_status]?.label ?? entry.new_status;
+                      return (
+                        <div key={entry.id} className="text-xs flex flex-wrap items-center justify-between gap-2 rounded border bg-muted/40 px-2.5 py-1.5">
+                          <div>
+                            <span className="font-medium">{fromLabel} → {toLabel}</span>
+                            <span className="text-muted-foreground"> · {entry.changed_by_label}</span>
+                            {entry.note && <span className="text-muted-foreground"> ({entry.note})</span>}
+                          </div>
+                          <span className="text-muted-foreground">
+                            {new Date(entry.changed_at).toLocaleString("de-DE")}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               {showDetail.notes && (
                 <div className="text-sm text-muted-foreground border-t pt-3">{showDetail.notes}</div>
@@ -1186,19 +1365,24 @@ export default function Rechnungen() {
         </Dialog>
       )}
 
-      {/* Delete confirm */}
-      <AlertDialog open={isAdmin && !!deleteTarget} onOpenChange={() => setDeleteTarget(null)}>
+      {/* Mark as paid confirm */}
+      <AlertDialog open={isAdmin && !!markPaidTarget} onOpenChange={(o) => { if (!o) setMarkPaidTarget(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Rechnung löschen?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Rechnung <strong>{deleteTarget?.invoice_number}</strong> wird unwiderruflich gelöscht.
+            <AlertDialogTitle>Rechnung als bezahlt markieren?</AlertDialogTitle>
+            <AlertDialogDescription className="space-y-2">
+              <p>
+                Rechnung <strong>{markPaidTarget?.invoice_number}</strong> ({markPaidTarget?.customer_name},{" "}
+                {markPaidTarget ? `${Number(markPaidTarget.gross_amount).toFixed(2)} €` : ""}) wird endgültig auf{" "}
+                <strong>Bezahlt</strong> gesetzt.
+              </p>
+              <p>Der Statuswechsel wird unveränderbar im Statusverlauf protokolliert.</p>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Abbrechen</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} className="bg-destructive hover:bg-destructive/90">
-              Löschen
+            <AlertDialogCancel onClick={() => setMarkPaidTarget(null)}>Abbrechen</AlertDialogCancel>
+            <AlertDialogAction onClick={handleMarkAsPaid}>
+              Als bezahlt markieren
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

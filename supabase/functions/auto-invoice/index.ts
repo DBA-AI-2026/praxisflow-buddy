@@ -853,7 +853,7 @@ Deno.serve(async (req) => {
               tax_rate: taxRate,
               tax_amount: taxAmount,
               gross_amount: grossAmount,
-              status: "entwurf",
+              status: suppressZeroInvoiceMail ? "ohne_versand" : "entwurf",
               notes: `Automatisch generiert – Abrechnungszeitraum: ${billingPeriod} (${periodMonthStr})${isInWaiverPeriod ? " | Grundgebühr-Waiver aktiv (0 €)" : ""}${usageChargeIds.length > 0 ? ` | ${usageChargeIds.length} geprüfte GOÄ-Rechnungen: ${usageNetAmount.toFixed(2)} € netto` : ""}${freiQty > 0 ? ` | Freikontingent-Abzug: ${freiQty} Rechnungen (-${grantDeductionNet.toFixed(2)} € netto)` : ""}${isZeroNonWaiver ? " | fully free by grant" : ""}${isZeroWaiverSuppressed ? " | Grundgebühr-Waiver 0 € – ohne Versand" : ""}`,
             } as any)
             .select()
@@ -1126,7 +1126,7 @@ Deno.serve(async (req) => {
 
           if (suppressZeroInvoiceMail) {
             // Suppress-Pfad: Beleg wurde angelegt, usage_charges wurden auf 'invoiced' markiert (Z. 583–588),
-            // nur die Kundenmail wird unterdrückt. Status bleibt 'entwurf', email_sent_at bleibt leer.
+            // nur die Kundenmail wird unterdrückt. Status bleibt 'ohne_versand', email_sent_at bleibt leer.
             if (isZeroNonWaiver) {
               console.log(`[auto-invoice] fully free by grant – Contract ${contract.id}, Periode ${periodMonthStr} (Invoice ${invoice.invoice_number}, ${freiQty} Rechnungen gedeckt)`);
             } else {

@@ -194,7 +194,7 @@ Deno.serve(async (req) => {
         tax_rate: taxRate,
         tax_amount: taxAmount,
         gross_amount: grossAmount,
-        status: "entwurf",
+        status: grossAmount === 0 ? "ohne_versand" : "entwurf",
         notes: notesText,
       } as any)
       .select()
@@ -337,7 +337,7 @@ Deno.serve(async (req) => {
         .eq("status", "invoicing");
     } else {
       // 0-€-Pfad (analog auto-invoice): Beleg bleibt, Charges werden final markiert,
-      // Status bleibt 'entwurf', keine Rechnungsmail, kein Stripe-Einzug.
+      // Status bleibt 'ohne_versand', keine Rechnungsmail, kein Stripe-Einzug.
       await supabase
         .from("usage_charges")
         .update({ status: "invoiced", invoice_id: invoice.id })

@@ -188,14 +188,31 @@ ${invoice.notes ? `<p style="color:#6b7280;font-size:14px;margin-top:12px;">${in
     // Phase 2: customer_revenues INSERT entfernt – invoices ist die führende Quelle.
     const now = new Date().toISOString();
 
-    await supabaseAdmin
+    const updatePayload: Record<string, unknown> = {
+      email_sent_at: now,
+      email_sent_by: userId,
+    };
+    if (invoice.status === "entwurf") {
+      updatePayload.status = "versendet";
+    }
+
+    const { error: updateError } = await supabaseAdmin
       .from("invoices")
-      .update({
-        status: "versendet",
-        email_sent_at: now,
-        email_sent_by: userId,
-      })
+      .update(updatePayload)
       .eq("id", invoiceId);
+
+    if (updateError) {
+      console.error("[send-invoice-email] Invoice update failed after sending email:", {
+        invoiceId,
+        invoiceNumber: invoice.invoice_number,
+        currentStatus: invoice.status,
+        error: updateError.message,
+      });
+      return new Response(
+        JSON.stringify({ error: `Rechnungsstatus konnte nach Versand nicht aktualisiert werden: ${updateError.message}` }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
 
     return new Response(JSON.stringify({ success: true, emailId: result.data?.id }), {
       status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },

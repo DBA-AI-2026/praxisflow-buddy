@@ -140,6 +140,75 @@ async function markEventFailed(
   });
 }
 
+async function notifyBlockedInvoicePayment(
+  supabase: ReturnType<typeof createClient>,
+  resendKey: string | undefined,
+  inv: { id: string; invoice_number: string; status: string; customer_name?: string | null; customer_number?: string | null; gross_amount?: number | null },
+  eventType: string,
+  stripeInvoiceId: string,
+  paymentIntentId: string | null,
+): Promise<void> {
+  const message = `Zahlung auf stornierte Rechnung ${inv.invoice_number}, Erstattung prüfen`;
+  log("ALERT: payment on blocked invoice", { invoiceId: inv.id, invoiceNumber: inv.invoice_number, status: inv.status, eventType, stripeInvoiceId });
+
+  const { error: auditErr } = await supabase.from("fibu_audit_log").insert({
+    entity_type: "invoice",
+    entity_id: inv.id,
+    action_type: "payment_on_blocked_invoice",
+    old_value_json: { status: inv.status },
+    new_value_json: {
+      stripe_event_type: eventType,
+      stripe_invoice_id: stripeInvoiceId,
+      payment_intent_id: paymentIntentId,
+    },
+    reason: message,
+  });
+  if (auditErr) {
+    log("WARN: fibu_audit_log insert failed for blocked invoice payment", { invoiceId: inv.id, error: auditErr.message });
+  }
+
+  if (!resendKey) {
+    log("WARN: RESEND_API_KEY not configured, skipping blocked invoice admin mail", stripeInvoiceId);
+    return;
+  }
+
+  try {
+    const mailRes = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${resendKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: "HFX Sales Portal <noreply@hfx-honorarfuchs.de>",
+        reply_to: "info@hfx-honorarfuchs.de",
+        to: ["buchhaltung@hfx-honorarfuchs.de", "info@hfx-honorarfuchs.de"],
+        subject: message,
+        html: `
+          <h2>${message}</h2>
+          <p>Für eine Rechnung im geschützten Status <b>${inv.status}</b> wurde eine Stripe-Zahlung (${eventType}) gemeldet. Der Rechnungsstatus wurde nicht verändert.</p>
+          <table style="border-collapse:collapse">
+            <tr><td><b>HFX-Rechnung:</b></td><td>${inv.invoice_number}</td></tr>
+            <tr><td><b>Aktueller Status:</b></td><td>${inv.status}</td></tr>
+            <tr><td><b>Kunde:</b></td><td>${inv.customer_name ?? "—"} (${inv.customer_number ?? "—"})</td></tr>
+            <tr><td><b>Brutto:</b></td><td>${inv.gross_amount != null ? Number(inv.gross_amount).toFixed(2) : "—"} €</td></tr>
+            <tr><td><b>Stripe-Invoice-ID:</b></td><td>${stripeInvoiceId}</td></tr>
+            <tr><td><b>Payment-Intent-ID:</b></td><td>${paymentIntentId ?? "—"}</td></tr>
+          </table>
+        `,
+      }),
+    });
+    if (!mailRes.ok) {
+      const txt = await mailRes.text();
+      log("WARN: Resend blocked-invoice admin mail failed", { status: mailRes.status, body: txt });
+    } else {
+      log("Admin notification sent for payment on blocked invoice", { invoiceNumber: inv.invoice_number });
+    }
+  } catch (mailErr) {
+    log("WARN: blocked-invoice admin mail exception", String(mailErr));
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Produkt-Matching Hilfsfunktionen
 // ─────────────────────────────────────────────────────────────────────────────
@@ -294,27 +363,53 @@ Deno.serve(async (req) => {
         ? stripeInvoice.customer
         : (stripeInvoice.customer as any)?.id ?? null;
 
-      // 1. Rechnung nur auf "bezahlt" setzen wenn noch nicht bezahlt
-      const { data: inv } = await supabase
+      // 1. Aktuellen Status vor jedem Statuswechsel lesen
+      const { data: existingInv } = await supabase
         .from("invoices")
-        .update({ status: "bezahlt" })
+        .select("id, invoice_number, status, contract_id, net_amount, tax_amount, gross_amount, customer_number, customer_name")
         .eq("stripe_invoice_id", stripeInvoiceId)
-        .neq("status", "bezahlt")
-        .select("id, invoice_number, contract_id, net_amount, tax_amount, gross_amount, customer_number")
         .maybeSingle();
 
-      let existingInv = inv;
-      if (!inv) {
-        const { data: alreadyPaid } = await supabase
+      if (!existingInv) {
+        log(`${event.type} – no matching HFX invoice found`, stripeInvoiceId);
+      } else if (existingInv.status === "storniert" || existingInv.status === "ohne_versand") {
+        await notifyBlockedInvoicePayment(
+          supabase,
+          RESEND_API_KEY,
+          existingInv,
+          event.type,
+          stripeInvoiceId,
+          paymentIntentId,
+        );
+      } else if (existingInv.status === "bezahlt") {
+        log(`${event.type} – invoice already marked bezahlt (idempotent)`, stripeInvoiceId);
+      } else {
+        const { error: updateErr } = await supabase
           .from("invoices")
-          .select("id, invoice_number, contract_id, net_amount, tax_amount, gross_amount, customer_number")
-          .eq("stripe_invoice_id", stripeInvoiceId)
-          .maybeSingle();
-        existingInv = alreadyPaid;
-        if (alreadyPaid) {
-          log(`${event.type} – invoice already marked bezahlt (idempotent)`, stripeInvoiceId);
-        } else {
-          log(`${event.type} – no matching HFX invoice found`, stripeInvoiceId);
+          .update({ status: "bezahlt" })
+          .eq("id", existingInv.id);
+
+        if (updateErr) {
+          log(`WARN: ${event.type} – invoice status update rejected`, {
+            invoiceId: existingInv.id,
+            invoiceNumber: existingInv.invoice_number,
+            currentStatus: existingInv.status,
+            targetStatus: "bezahlt",
+            error: updateErr.message,
+          });
+          await supabase.from("audit_logs").insert({
+            action: "STRIPE_WEBHOOK_INVOICE_UPDATE_REJECTED",
+            resource_path: `/invoices/${existingInv.id}`,
+            success: false,
+            details: JSON.stringify({
+              stripe_event_id: event.id,
+              stripe_event_type: event.type,
+              invoice_number: existingInv.invoice_number,
+              old_status: existingInv.status,
+              target_status: "bezahlt",
+              error: updateErr.message,
+            }),
+          });
         }
       }
 
@@ -385,27 +480,56 @@ Deno.serve(async (req) => {
         (stripeInvoice as any)?.last_payment_error?.message ??
         null;
 
-      // 1. HFX-Rechnung auf "zahlung_fehlgeschlagen" setzen (nur wenn nicht bereits bezahlt/storniert)
-      const { data: failedInv } = await supabase
+      // 1. Aktuellen Status vor jedem Statuswechsel lesen
+      const { data: existingInv } = await supabase
         .from("invoices")
-        .update({ status: "zahlung_fehlgeschlagen" })
+        .select("id, invoice_number, status, contract_id, net_amount, tax_amount, gross_amount, customer_number, customer_name, rechnungs_email")
         .eq("stripe_invoice_id", stripeInvoiceId)
-        .not("status", "in", "(bezahlt,storniert)")
-        .select("id, invoice_number, contract_id, net_amount, tax_amount, gross_amount, customer_number, customer_name, rechnungs_email")
         .maybeSingle();
 
-      let existingInv = failedInv;
-      if (!failedInv) {
-        const { data: anyInv } = await supabase
+      if (!existingInv) {
+        log("invoice.payment_failed – no matching HFX invoice found", stripeInvoiceId);
+      } else if (existingInv.status === "storniert" || existingInv.status === "ohne_versand") {
+        await notifyBlockedInvoicePayment(
+          supabase,
+          RESEND_API_KEY,
+          existingInv,
+          event.type,
+          stripeInvoiceId,
+          paymentIntentId,
+        );
+      } else if (existingInv.status === "bezahlt" || existingInv.status === "zahlung_fehlgeschlagen") {
+        log("invoice.payment_failed – invoice already bezahlt/zahlung_fehlgeschlagen, kein Update", {
+          stripeInvoiceId,
+          status: existingInv.status,
+        });
+      } else {
+        const { error: updateErr } = await supabase
           .from("invoices")
-          .select("id, invoice_number, contract_id, net_amount, tax_amount, gross_amount, customer_number, customer_name, rechnungs_email")
-          .eq("stripe_invoice_id", stripeInvoiceId)
-          .maybeSingle();
-        existingInv = anyInv;
-        if (anyInv) {
-          log("invoice.payment_failed – invoice in finalem Status (bezahlt/storniert), kein Update", stripeInvoiceId);
-        } else {
-          log("invoice.payment_failed – no matching HFX invoice found", stripeInvoiceId);
+          .update({ status: "zahlung_fehlgeschlagen" })
+          .eq("id", existingInv.id);
+
+        if (updateErr) {
+          log("WARN: invoice.payment_failed – invoice status update rejected", {
+            invoiceId: existingInv.id,
+            invoiceNumber: existingInv.invoice_number,
+            currentStatus: existingInv.status,
+            targetStatus: "zahlung_fehlgeschlagen",
+            error: updateErr.message,
+          });
+          await supabase.from("audit_logs").insert({
+            action: "STRIPE_WEBHOOK_INVOICE_UPDATE_REJECTED",
+            resource_path: `/invoices/${existingInv.id}`,
+            success: false,
+            details: JSON.stringify({
+              stripe_event_id: event.id,
+              stripe_event_type: event.type,
+              invoice_number: existingInv.invoice_number,
+              old_status: existingInv.status,
+              target_status: "zahlung_fehlgeschlagen",
+              error: updateErr.message,
+            }),
+          });
         }
       }
 
