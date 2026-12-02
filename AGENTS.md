@@ -13,3 +13,4 @@
 - Admin role grants reuse existing user_roles rows by ID and log ROLE_GRANT; the roleless-user list derives only from role history, excluding never-authorized profiles.
 - Finance pages gate writes with actual isAdmin and disable queries for hidden incomplete sections; database and function authorization remain authoritative.
 - FiBu completeness checks share one read-only database RPC (`get_fibu_completeness_check`, restricted to admin, fibu and service_role) between the accounting UI and the monthly managed-cron check, which emails active admins only on non-zero deviations.
+- Under Soll-Versteuerung, revenue `fibu_events` are created at invoice creation with `occurred_at = invoice_date` before Stripe collection (never in retries); manual invoices go exclusively through the admin-only `create_manual_invoice` RPC with direct `authenticated` INSERT on `invoices` removed.

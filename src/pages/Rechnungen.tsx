@@ -443,26 +443,21 @@ export default function Rechnungen() {
     }
     setSubmitting(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const todayIso = getTodayIso();
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { error } = await (supabase as any).from("invoices").insert({
-        contract_id: form.contract_id || null,
-        customer_name: form.customer_name,
-        customer_number: form.customer_number || null,
-        rechnungs_email: form.rechnungs_email || null,
-        adresse: form.adresse || null,
-        plz: form.plz || null,
-        ort: form.ort || null,
-        positions: positions,
-        net_amount,
-        tax_rate: form.tax_rate,
-        tax_amount,
-        gross_amount,
-        invoice_date: todayIso,
-        due_date: form.due_date || null,
-        notes: form.notes || null,
-        created_by: user?.id,
+      const { error } = await supabase.rpc("create_manual_invoice", {
+        p_customer_name: form.customer_name,
+        p_positions: positions as any,
+        p_net_amount: net_amount,
+        p_tax_rate: form.tax_rate,
+        p_tax_amount: tax_amount,
+        p_gross_amount: gross_amount,
+        p_contract_id: form.contract_id || null,
+        p_customer_number: form.customer_number || null,
+        p_rechnungs_email: form.rechnungs_email || null,
+        p_adresse: form.adresse || null,
+        p_plz: form.plz || null,
+        p_ort: form.ort || null,
+        p_due_date: form.due_date || null,
+        p_notes: form.notes || null,
       });
       if (error) throw error;
       toast({ title: "Rechnung erstellt", description: "Die Rechnung wurde erfolgreich gespeichert." });
@@ -854,33 +849,30 @@ export default function Rechnungen() {
       const periodFrom = new Date(charge.period_from).toLocaleDateString("de-DE");
       const periodTo = new Date(charge.period_to).toLocaleDateString("de-DE");
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { error } = await (supabase as any).from("invoices").insert({
-        contract_id: charge.contract_id,
-        customer_name: contractData?.customer_name || `HFX ${charge.hfx_customer_number}`,
-        customer_number: charge.hfx_customer_number,
-        rechnungs_email: contractData?.rechnungs_email || null,
-        adresse: contractData?.adresse || null,
-        plz: contractData?.plz || null,
-        ort: contractData?.ort || null,
-        positions: [{
+      const { error } = await supabase.rpc("create_manual_invoice", {
+        p_customer_name: contractData?.customer_name || `HFX ${charge.hfx_customer_number}`,
+        p_positions: [{
           description: `${charge.unit_description} (${periodFrom} – ${periodTo})`,
           quantity: charge.quantity,
           unit_price: Number(charge.unit_price),
-        }],
-        net_amount: net,
-        tax_rate: taxRate,
-        tax_amount: taxAmount,
-        gross_amount: grossAmount,
-        invoice_date: new Date().toISOString().split("T")[0],
-        notes: `Manuell abgerechnete Nutzungsgebühr für HFX-Nr. ${charge.hfx_customer_number}`,
-        created_by: user?.id,
+        }] as any,
+        p_net_amount: net,
+        p_tax_rate: taxRate,
+        p_tax_amount: taxAmount,
+        p_gross_amount: grossAmount,
+        p_contract_id: charge.contract_id,
+        p_customer_number: charge.hfx_customer_number,
+        p_rechnungs_email: contractData?.rechnungs_email || null,
+        p_adresse: contractData?.adresse || null,
+        p_plz: contractData?.plz || null,
+        p_ort: contractData?.ort || null,
+        p_notes: `Manuell abgerechnete Nutzungsgebühr für HFX-Nr. ${charge.hfx_customer_number}`,
+        p_usage_charge_id: charge.id,
+        p_period_start: charge.period_from,
+        p_period_end: charge.period_to,
       });
 
       if (error) throw error;
-
-      // Mark usage charge as invoiced
-      await supabase.from("usage_charges").update({ status: "invoiced" }).eq("id", charge.id);
 
       toast({ title: "Rechnung erstellt", description: `Nutzungsgebühr für ${charge.hfx_customer_number} wurde abgerechnet.` });
       fetchInvoices();

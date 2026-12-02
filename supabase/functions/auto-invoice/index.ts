@@ -879,6 +879,94 @@ Deno.serve(async (req) => {
             console.log(`[auto-invoice] Attached ${usageChargeIds.length} usage charges to invoice ${invoice.invoice_number}`);
           }
 
+          // ── 2b. C3b Soll-Versteuerung: FiBu-Erlös-Vorfälle sofort bei Rechnungsanlage (vor Einzug) ──
+          try {
+            const fibuCustomerId: string | null = contract.customer_id ?? null;
+            const invoiceOccurredAt = `${todayStr}T00:00:00Z`;
+
+            const baseShare = netAmount > 0 ? baseNetAmount / netAmount : 0;
+            const baseTaxAmount = Math.round(taxAmount * baseShare * 100) / 100;
+            const baseGrossAmount = Math.round((baseNetAmount + baseTaxAmount) * 100) / 100;
+
+            // Event 1: invoice_base_fee_created (auch 0-€-Belege für Vollständigkeit)
+            const { error: fibuBaseErr } = await supabase.from("fibu_events").insert({
+              event_type: "invoice_base_fee_created",
+              source_module: "invoices",
+              source_reference_id: invoice.id,
+              contract_id: contract.id,
+              customer_id: fibuCustomerId,
+              product_name: contract.product_name,
+              period_start: periodStart,
+              period_end: periodEnd,
+              occurred_at: invoiceOccurredAt,
+              amount_net: baseNetAmount,
+              tax_amount: baseTaxAmount,
+              amount_gross: baseGrossAmount,
+              currency: "EUR",
+              status: "approved",
+              export_status: "open",
+              description: `Grundgebühr ${invoice.invoice_number} – ${contract.product_name} – ${billingPeriod}${isInWaiverPeriod ? " (Waiver 0 €)" : ""}`,
+              created_by: null,
+              metadata: {
+                invoice_number: invoice.invoice_number,
+                invoice_id: invoice.id,
+                contract_id: contract.id,
+                hfx_customer_number: contract.hfx_customer_number ?? null,
+                waiver_active: isInWaiverPeriod,
+                billing_period: billingPeriod,
+                period_month: periodMonthStr,
+              },
+            } as any);
+            if (fibuBaseErr && (fibuBaseErr as any).code !== "23505") {
+              console.error(`[auto-invoice] fibu_events invoice_base_fee_created failed for ${invoice.invoice_number}:`, fibuBaseErr.message);
+            }
+
+            // Event 2: invoice_usage_created (nur wenn Nutzungsgebühren > 0)
+            if (usageNetAmount > 0) {
+              const usageShare = netAmount > 0 ? usageNetAmount / netAmount : 0;
+              const usageTaxAmount = Math.round(taxAmount * usageShare * 100) / 100;
+              const usageGrossAmount = Math.round((usageNetAmount + usageTaxAmount) * 100) / 100;
+
+              const { error: fibuUsageErr } = await supabase.from("fibu_events").insert({
+                event_type: "invoice_usage_created",
+                source_module: "invoices",
+                source_reference_id: `${invoice.id}:usage`,
+                contract_id: contract.id,
+                customer_id: fibuCustomerId,
+                product_name: contract.product_name,
+                period_start: periodStart,
+                period_end: periodEnd,
+                occurred_at: invoiceOccurredAt,
+                amount_net: usageNetAmount,
+                tax_amount: usageTaxAmount,
+                amount_gross: usageGrossAmount,
+                currency: "EUR",
+                status: "approved",
+                export_status: "open",
+                description: `Nutzungsgebühren ${invoice.invoice_number} – Geprüfte GOÄ-Rechnungen – ${billingPeriod} (${usageChargeIds.length} Vorgänge)`,
+                created_by: null,
+                metadata: {
+                  invoice_number: invoice.invoice_number,
+                  invoice_id: invoice.id,
+                  contract_id: contract.id,
+                  hfx_customer_number: contract.hfx_customer_number ?? null,
+                  usage_charge_ids: usageChargeIds,
+                  charge_count: usageChargeIds.length,
+                  usage_net_amount: usageNetAmount,
+                  billing_period: billingPeriod,
+                  period_month: periodMonthStr,
+                },
+              } as any);
+              if (fibuUsageErr && (fibuUsageErr as any).code !== "23505") {
+                console.error(`[auto-invoice] fibu_events invoice_usage_created failed for ${invoice.invoice_number}:`, fibuUsageErr.message);
+              }
+            }
+
+            console.log(`[auto-invoice] fibu_events created at invoice creation for ${invoice.invoice_number} (occurred_at=${invoiceOccurredAt}, base=${baseNetAmount} €${usageNetAmount > 0 ? `, usage=${usageNetAmount} €` : ""})`);
+          } catch (fibuErr) {
+            console.error(`[auto-invoice] fibu_events block failed for ${invoice.invoice_number} – operative flow unaffected:`, String(fibuErr));
+          }
+
           // ── 3. DANACH Stripe-Zahlung auslösen ───────────────────────────────
           let stripeInvoiceId: string | null = null;
           // A1: Flag, damit nachfolgende Blöcke (Status, fibu_events, Provisionen) reagieren können
@@ -1314,96 +1402,6 @@ Deno.serve(async (req) => {
             }
           }
 
-          // ── FiBu-Vorbereitungs-Events ──────────────────────────────────────────
-          // A5: Bei Stripe-Failure KEINE fibu_events anlegen (Audit-Event wurde im Catch geschrieben).
-          if (!stripeChargeFailed) {
-          try {
-            const fibuCustomerId: string | null = contract.customer_id ?? null;
-
-            const baseShare = netAmount > 0 ? baseNetAmount / netAmount : 0;
-            const baseTaxAmount = Math.round(taxAmount * baseShare * 100) / 100;
-            const baseGrossAmount = Math.round((baseNetAmount + baseTaxAmount) * 100) / 100;
-
-            // Event 1: invoice_base_fee_created
-            const { error: fibuBaseErr } = await supabase.from("fibu_events").insert({
-              event_type: "invoice_base_fee_created",
-              source_module: "invoices",
-              source_reference_id: invoice.id,
-              contract_id: contract.id,
-              customer_id: fibuCustomerId,
-              product_name: contract.product_name,
-              period_start: periodStart,
-              period_end: periodEnd,
-              amount_net: baseNetAmount,
-              tax_amount: baseTaxAmount,
-              amount_gross: baseGrossAmount,
-              currency: "EUR",
-              status: "approved",
-              export_status: "open",
-              description: `Grundgebühr ${invoice.invoice_number} – ${contract.product_name} – ${billingPeriod}${isInWaiverPeriod ? " (Waiver 0 €)" : ""}`,
-              created_by: null,
-              metadata: {
-                invoice_number: invoice.invoice_number,
-                invoice_id: invoice.id,
-                stripe_invoice_id: stripeInvoiceId,
-                contract_id: contract.id,
-                hfx_customer_number: contract.hfx_customer_number ?? null,
-                waiver_active: isInWaiverPeriod,
-                billing_period: billingPeriod,
-                period_month: periodMonthStr,
-              },
-            } as any);
-            if (fibuBaseErr && (fibuBaseErr as any).code !== "23505") {
-              console.error(`[auto-invoice] fibu_events invoice_base_fee_created failed for ${invoice.invoice_number}:`, fibuBaseErr.message);
-            }
-
-            // Event 2: invoice_usage_created (nur wenn Nutzungsgebühren > 0)
-            if (usageNetAmount > 0) {
-              const usageShare = netAmount > 0 ? usageNetAmount / netAmount : 0;
-              const usageTaxAmount = Math.round(taxAmount * usageShare * 100) / 100;
-              const usageGrossAmount = Math.round((usageNetAmount + usageTaxAmount) * 100) / 100;
-
-              const { error: fibuUsageErr } = await supabase.from("fibu_events").insert({
-                event_type: "invoice_usage_created",
-                source_module: "invoices",
-                source_reference_id: `${invoice.id}:usage`,
-                contract_id: contract.id,
-                customer_id: fibuCustomerId,
-                product_name: contract.product_name,
-                period_start: periodStart,
-                period_end: periodEnd,
-                amount_net: usageNetAmount,
-                tax_amount: usageTaxAmount,
-                amount_gross: usageGrossAmount,
-                currency: "EUR",
-                status: "approved",
-                export_status: "open",
-                description: `Nutzungsgebühren ${invoice.invoice_number} – Geprüfte GOÄ-Rechnungen – ${billingPeriod} (${usageChargeIds.length} Vorgänge)`,
-                created_by: null,
-                metadata: {
-                  invoice_number: invoice.invoice_number,
-                  invoice_id: invoice.id,
-                  stripe_invoice_id: stripeInvoiceId,
-                  contract_id: contract.id,
-                  hfx_customer_number: contract.hfx_customer_number ?? null,
-                  usage_charge_ids: usageChargeIds,
-                  charge_count: usageChargeIds.length,
-                  usage_net_amount: usageNetAmount,
-                  billing_period: billingPeriod,
-                  period_month: periodMonthStr,
-                },
-              } as any);
-              if (fibuUsageErr && (fibuUsageErr as any).code !== "23505") {
-                console.error(`[auto-invoice] fibu_events invoice_usage_created failed for ${invoice.invoice_number}:`, fibuUsageErr.message);
-              }
-            }
-
-            console.log(`[auto-invoice] fibu_events created for ${invoice.invoice_number} (base: ${baseNetAmount} €${usageNetAmount > 0 ? `, usage: ${usageNetAmount} €` : ""})`);
-          } catch (fibuErr) {
-            console.error(`[auto-invoice] fibu_events block failed for ${invoice.invoice_number} – operative flow unaffected:`, String(fibuErr));
-          }
-          } // end if (!stripeChargeFailed) — fibu/commissions block
-
           // [REVIEW REQUIRED] Wiederherstellung des Verhaltens vor Commit 0ee90c74 (30.06.):
           // Das Ergebnis des Mailversands (Z. ~1140) wird wieder in `sendResult` gehalten und
           // `emailTo` außerhalb des Versandzweigs deklariert. Bei unterdrückter 0-€-Mail
@@ -1772,87 +1770,8 @@ async function processFailedInvoiceRetry(params: {
 
   console.log(`[auto-invoice][retry] ✓ Erfolgreich: Invoice ${invoice.invoice_number} bezahlt via Stripe ${stripeInvoiceId}`);
 
-  // fibu_events nachholen (idempotent: idx_fibu_events_source_unique blockt Duplikate)
-  try {
-    const baseShare = netAmount > 0 ? baseNetAmount / netAmount : 0;
-    const baseTaxAmount = Math.round(taxAmount * baseShare * 100) / 100;
-    const baseGrossAmount = Math.round((baseNetAmount + baseTaxAmount) * 100) / 100;
-
-    const { error: fibuBaseErr } = await supabase.from("fibu_events").insert({
-      event_type: "invoice_base_fee_created",
-      source_module: "invoices",
-      source_reference_id: invoice.id,
-      contract_id: contract.id,
-      customer_id: contract.customer_id ?? null,
-      product_name: contract.product_name,
-      period_start: periodStart,
-      period_end: periodEnd,
-      amount_net: baseNetAmount,
-      tax_amount: baseTaxAmount,
-      amount_gross: baseGrossAmount,
-      currency: "EUR",
-      status: "approved",
-      export_status: "open",
-      description: `Grundgebühr ${invoice.invoice_number} – ${contract.product_name} – ${billingPeriod}${isInWaiverPeriod ? " (Waiver 0 €)" : ""} [retry]`,
-      created_by: null,
-      metadata: {
-        invoice_number: invoice.invoice_number,
-        invoice_id: invoice.id,
-        stripe_invoice_id: stripeInvoiceId,
-        contract_id: contract.id,
-        hfx_customer_number: contract.hfx_customer_number ?? null,
-        waiver_active: isInWaiverPeriod,
-        billing_period: billingPeriod,
-        period_month: periodMonthStr,
-        via_retry: true,
-      },
-    } as any);
-    if (fibuBaseErr && (fibuBaseErr as any).code !== "23505") {
-      console.error(`[auto-invoice][retry] fibu_events invoice_base_fee_created:`, fibuBaseErr.message);
-    }
-
-    if (usageNetAmount > 0) {
-      const usageShare = netAmount > 0 ? usageNetAmount / netAmount : 0;
-      const usageTaxAmount = Math.round(taxAmount * usageShare * 100) / 100;
-      const usageGrossAmount = Math.round((usageNetAmount + usageTaxAmount) * 100) / 100;
-      const { error: fibuUsageErr } = await supabase.from("fibu_events").insert({
-        event_type: "invoice_usage_created",
-        source_module: "invoices",
-        source_reference_id: `${invoice.id}:usage`,
-        contract_id: contract.id,
-        customer_id: contract.customer_id ?? null,
-        product_name: contract.product_name,
-        period_start: periodStart,
-        period_end: periodEnd,
-        amount_net: usageNetAmount,
-        tax_amount: usageTaxAmount,
-        amount_gross: usageGrossAmount,
-        currency: "EUR",
-        status: "approved",
-        export_status: "open",
-        description: `Nutzungsgebühren ${invoice.invoice_number} – ${billingPeriod} (${usageChargeIds.length} Vorgänge) [retry]`,
-        created_by: null,
-        metadata: {
-          invoice_number: invoice.invoice_number,
-          invoice_id: invoice.id,
-          stripe_invoice_id: stripeInvoiceId,
-          contract_id: contract.id,
-          hfx_customer_number: contract.hfx_customer_number ?? null,
-          usage_charge_ids: usageChargeIds,
-          charge_count: usageChargeIds.length,
-          usage_net_amount: usageNetAmount,
-          billing_period: billingPeriod,
-          period_month: periodMonthStr,
-          via_retry: true,
-        },
-      } as any);
-      if (fibuUsageErr && (fibuUsageErr as any).code !== "23505") {
-        console.error(`[auto-invoice][retry] fibu_events invoice_usage_created:`, fibuUsageErr.message);
-      }
-    }
-  } catch (fibuEx) {
-    console.error(`[auto-invoice][retry] fibu_events block exception:`, String(fibuEx));
-  }
+  // C3b Soll-Versteuerung: Erlös-Vorfälle wurden bereits bei Rechnungsanlage erzeugt;
+  // der Retry erzeugt keinen zweiten Erlös-Vorfall (Zahlungseingang folgt per Stripe-Webhook).
 
   // Provisionen nachholen (Hold aufheben). Bestehende existing-Checks im Provisionspfad
   // halten Idempotenz aufrecht; doppelte Inserts werden verhindert.

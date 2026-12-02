@@ -3288,6 +3288,28 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      create_manual_invoice: {
+        Args: {
+          p_adresse?: string
+          p_contract_id?: string
+          p_customer_name: string
+          p_customer_number?: string
+          p_due_date?: string
+          p_gross_amount?: number
+          p_net_amount: number
+          p_notes?: string
+          p_ort?: string
+          p_period_end?: string
+          p_period_start?: string
+          p_plz?: string
+          p_positions: Json
+          p_rechnungs_email?: string
+          p_tax_amount?: number
+          p_tax_rate?: number
+          p_usage_charge_id?: string
+        }
+        Returns: Json
+      }
       get_cron_secret: { Args: Record<PropertyKey, never>; Returns: string }
       get_fibu_completeness_check: {
         Args: Record<PropertyKey, never>

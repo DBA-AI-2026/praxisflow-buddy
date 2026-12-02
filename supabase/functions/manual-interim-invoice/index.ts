@@ -211,6 +211,42 @@ Deno.serve(async (req) => {
       });
     }
 
+    // 2b) C3b Soll-Versteuerung: FiBu-Erlös-Vorfall direkt nach Rechnungsanlage (vor Einzug)
+    try {
+      const { error: fibuErr } = await supabase.from("fibu_events").insert({
+        event_type: "invoice_usage_created",
+        source_module: "invoices",
+        source_reference_id: `${invoice.id}:usage`,
+        contract_id: contract.id,
+        customer_id: contract.customer_id ?? null,
+        product_name: contract.product_name,
+        period_start: periodFrom,
+        period_end: periodTo,
+        occurred_at: `${todayStr}T00:00:00Z`,
+        amount_net: netAmount,
+        tax_amount: taxAmount,
+        amount_gross: grossAmount,
+        currency: "EUR",
+        status: "approved",
+        export_status: "open",
+        description: `Zwischenabrechnung ${invoice.invoice_number} – Verbrauch ${periodFrom} bis ${periodTo} (${usageChargeIds.length} Positionen)`,
+        metadata: {
+          invoice_id: invoice.id,
+          invoice_number: invoice.invoice_number,
+          contract_id: contract.id,
+          hfx_customer_number: contract.hfx_customer_number ?? null,
+          usage_charge_ids: usageChargeIds,
+          charge_count: usageChargeIds.length,
+          flow: "interim",
+        },
+      } as any);
+      if (fibuErr && (fibuErr as any).code !== "23505") {
+        console.error("[manual-interim-invoice] fibu_events insert failed:", fibuErr.message);
+      }
+    } catch (e) {
+      console.error("[manual-interim-invoice] fibu_events insert exception:", String(e));
+    }
+
     // 3) Stripe Invoice + Items + finalize + pay (V2 flow, see header)
     let stripeInvoiceId: string | null = null;
     let stripeChargeFailed = false;
@@ -426,41 +462,6 @@ Deno.serve(async (req) => {
           .update({ status: "versendet", email_sent_at: nowIso })
           .eq("id", invoice.id)
           .not("status", "in", "(bezahlt,storniert)");
-      }
-    }
-
-    // 5) FiBu event: invoice_usage_created (only when Stripe succeeded — same rule as auto-invoice)
-    if (!stripeChargeFailed) {
-      try {
-        await supabase.from("fibu_events").insert({
-          event_type: "invoice_usage_created",
-          source_module: "invoices",
-          source_reference_id: `${invoice.id}:usage`,
-          contract_id: contract.id,
-          customer_id: contract.customer_id ?? null,
-          product_name: contract.product_name,
-          period_start: periodFrom,
-          period_end: periodTo,
-          amount_net: netAmount,
-          tax_amount: taxAmount,
-          amount_gross: grossAmount,
-          currency: "EUR",
-          status: "approved",
-          export_status: "open",
-          description: `Zwischenabrechnung ${invoice.invoice_number} – Verbrauch ${periodFrom} bis ${periodTo} (${usageChargeIds.length} Positionen)`,
-          metadata: {
-            invoice_id: invoice.id,
-            invoice_number: invoice.invoice_number,
-            stripe_invoice_id: stripeInvoiceId,
-            contract_id: contract.id,
-            hfx_customer_number: contract.hfx_customer_number ?? null,
-            usage_charge_ids: usageChargeIds,
-            charge_count: usageChargeIds.length,
-            flow: "interim",
-          },
-        } as any);
-      } catch (e) {
-        console.error("[manual-interim-invoice] fibu_events insert failed:", String(e));
       }
     }
 

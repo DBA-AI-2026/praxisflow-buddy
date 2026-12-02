@@ -217,6 +217,7 @@ function FibuExportStatusBadge({ exportStatus }: { exportStatus: string }) {
 const EVENT_TYPE_LABELS: Record<string, string> = {
   invoice_base_fee_created: "Grundgebühr",
   invoice_usage_created: "Verbrauchsrechnung",
+  invoice_created: "Erlös Rechnung",
   payment_received_reference: "Zahlungseingang",
   partner_commission_approved: "Partner-Provision",
   tipster_commission_released: "Tippgeber-Provision",
