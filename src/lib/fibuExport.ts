@@ -16,6 +16,7 @@ export const FIBU_CSV_HEADERS = [
   "Konto (Soll)", "Gegenkonto (Haben)",
   "Nettobetrag", "USt-Satz %", "USt-Betrag", "Bruttobetrag", "Währung",
   "Vorgangstyp", "Batch-Referenz", "Event-ID",
+  "Nachtrag aus Vormonat",
 ];
 
 export const REVENUE_TABLE_CSV_HEADERS = [
@@ -98,6 +99,44 @@ export function formatGermanDate(isoDateOrTs: string | null | undefined): string
   return `${parts[2]}.${parts[1]}.${parts[0]}`;
 }
 
+/** Converts local 00:00:00 on YYYY-MM-DD in Europe/Berlin into an exact UTC ISO string (CET/CEST-safe). */
+export function berlinMidnightToUtcIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const guessUtc = Date.UTC(y!, m! - 1, d!, 0, 0, 0);
+  const getOffsetMs = (utcMs: number) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Europe/Berlin",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(utcMs));
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+    const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+    return asUtc - utcMs;
+  };
+  const offset1 = getOffsetMs(guessUtc);
+  const candidate = guessUtc - offset1;
+  const offset2 = getOffsetMs(candidate);
+  return new Date(guessUtc - offset2).toISOString();
+}
+
+export function nextDayIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const next = new Date(Date.UTC(y!, m! - 1, d! + 1));
+  const ny = next.getUTCFullYear();
+  const nm = String(next.getUTCMonth() + 1).padStart(2, "0");
+  const nd = String(next.getUTCDate()).padStart(2, "0");
+  return `${ny}-${nm}-${nd}`;
+}
+
+export function isCarryoverEvent(
+  e: Pick<FibuEventLike, "occurred_at">,
+  periodStartUtc: string | null | undefined,
+): boolean {
+  if (!periodStartUtc) return false;
+  return new Date(e.occurred_at).getTime() < new Date(periodStartUtc).getTime();
+}
+
 export function isStornoEvent(e: Pick<FibuEventLike, "amount_net" | "amount_gross" | "correction_of_event_id">): boolean {
   return Boolean(e.correction_of_event_id) || Number(e.amount_net) < 0 || Number(e.amount_gross) < 0;
 }
@@ -128,6 +167,7 @@ export function buildFibuCsvRows(
   events: FibuEventLike[],
   batchRef: string,
   invoiceLookup: Record<string, InvoiceMetadata> = {},
+  options: { periodStartUtc?: string | null } = {},
 ): string[][] {
   return [
     FIBU_CSV_HEADERS,
@@ -147,6 +187,7 @@ export function buildFibuCsvRows(
       // Never flip accounts for negative amounts (no double inversion).
       const debit = accounts.debit;
       const credit = accounts.credit;
+      const carryover = isCarryoverEvent(e, options.periodStartUtc);
 
       return [
         formatGermanDate(e.occurred_at),
@@ -166,6 +207,7 @@ export function buildFibuCsvRows(
         e.event_type,
         batchRef,
         e.id,
+        carryover ? "ja" : "nein",
       ];
     }),
   ];

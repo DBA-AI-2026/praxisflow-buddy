@@ -222,12 +222,20 @@ describe("C4 Phase 3: monthly mail export period & subject rules", () => {
       periodFrom: "2026-11-01",
       periodTo: "2026-11-30",
       periodLabel: "November 2026",
+      startUtc: "2026-10-31T23:00:00.000Z", // 01.11.2026 00:00 CET
+      endExclusiveUtc: "2026-11-30T23:00:00.000Z", // 01.12.2026 00:00 CET
     });
     expect(mod.getPreviousMonthPeriod(new Date("2027-01-15T06:00:00Z"))).toEqual({
       periodFrom: "2026-12-01",
       periodTo: "2026-12-31",
       periodLabel: "Dezember 2026",
+      startUtc: "2026-11-30T23:00:00.000Z",
+      endExclusiveUtc: "2026-12-31T23:00:00.000Z",
     });
+    // Summer time (CEST = UTC+2): 01.07.2026 00:00 CEST = 2026-06-30T22:00:00Z
+    const julyRun = mod.getPreviousMonthPeriod(new Date("2026-07-15T06:00:00Z"));
+    expect(julyRun.startUtc).toBe("2026-05-31T22:00:00.000Z");
+    expect(julyRun.endExclusiveUtc).toBe("2026-06-30T22:00:00.000Z");
   });
 
   it("produces identical CSV rows between frontend lib and edge function shared module", async () => {
@@ -251,5 +259,86 @@ describe("C4 Phase 3: monthly mail export period & subject rules", () => {
       buildFibuCsvRows(sample, "VORSCHAU", {}),
     );
     expect(edgeMod.NON_BOOKABLE_EVENT_TYPES.has("correction_created")).toBe(true);
+  });
+
+  it("includes open event from two months ago in the next 15th monthly export, marks it as Nachtrag, and reports carryover separately in mail", async () => {
+    const edgeMod = await import("../../supabase/functions/_shared/fibuExport.ts");
+    const now = new Date("2026-12-15T06:00:00Z"); // Export on 15 Dec 2026 for November 2026
+    const prev = edgeMod.getPreviousMonthPeriod(now);
+
+    // Event 1: open straggler ("Nachzügler") from October 2026 (vorletzter Monat)
+    const octoberStraggler = {
+      id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      event_type: "invoice_usage_created",
+      source_reference_id: "11111111-1111-1111-1111-111111111111:usage",
+      product_name: "HFX GOÄ",
+      occurred_at: "2026-10-15T10:00:00.000Z",
+      amount_net: 100.0,
+      tax_amount: 19.0,
+      amount_gross: 119.0,
+      currency: "EUR",
+      status: "approved",
+      export_status: "open",
+      correction_of_event_id: null,
+      description: "Nachzügler Oktober",
+    };
+    // Event 2: regular November 2026 event (at 2026-10-31T23:30:00Z = 01.11.2026 00:30 CET!)
+    const novemberBerlinBoundaryEvent = {
+      id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      event_type: "invoice_usage_created",
+      source_reference_id: "22222222-2222-2222-2222-222222222222:usage",
+      product_name: "HFX GOÄ",
+      occurred_at: "2026-10-31T23:30:00.000Z",
+      amount_net: 200.0,
+      tax_amount: 38.0,
+      amount_gross: 238.0,
+      currency: "EUR",
+      status: "approved",
+      export_status: "open",
+      correction_of_event_id: null,
+      description: "Regulär November (CET-Grenze)",
+    };
+    // Event 3: December 2026 event (2026-11-30T23:30:00Z = 01.12.2026 00:30 CET) — MUST be excluded
+    const decemberEvent = {
+      id: "cccccccc-cccc-cccc-cccc-cccccccccccc",
+      event_type: "invoice_usage_created",
+      source_reference_id: "33333333-3333-3333-3333-333333333333:usage",
+      product_name: "HFX GOÄ",
+      occurred_at: "2026-11-30T23:30:00.000Z",
+      amount_net: 50.0,
+      tax_amount: 9.5,
+      amount_gross: 59.5,
+      currency: "EUR",
+      status: "approved",
+      export_status: "open",
+      correction_of_event_id: null,
+      description: "Dezember (nicht im November-Lauf)",
+    };
+
+    const allEvents = [octoberStraggler, novemberBerlinBoundaryEvent, decemberEvent];
+
+    // Simulate the cron query: occurred_at < endExclusiveUtc (no lower bound)
+    const selected = allEvents.filter(
+      (e) =>
+        edgeMod.isExportableFibuEvent(e) &&
+        new Date(e.occurred_at).getTime() < new Date(prev.endExclusiveUtc).getTime(),
+    );
+    expect(selected.map((e) => e.id)).toEqual([octoberStraggler.id, novemberBerlinBoundaryEvent.id]);
+
+    // Build CSV with periodStartUtc (01.11.2026 00:00 CET)
+    const csvRows = edgeMod.buildFibuCsvRows(selected, "VORSCHAU", {}, { periodStartUtc: prev.startUtc });
+    const header = csvRows[0]!;
+    const carryoverCol = header.indexOf("Nachtrag aus Vormonat");
+    expect(carryoverCol).toBeGreaterThan(-1);
+
+    // October straggler is marked "ja", November CET-boundary event is marked "nein"
+    expect(csvRows[1]![carryoverCol]).toBe("ja");
+    expect(csvRows[2]![carryoverCol]).toBe("nein");
+
+    // Carryover subset calculation
+    const carryoverEvents = selected.filter((e) => edgeMod.isCarryoverEvent(e, prev.startUtc));
+    expect(carryoverEvents).toHaveLength(1);
+    expect(carryoverEvents[0]!.amount_net).toBe(100.0);
+    expect(carryoverEvents[0]!.amount_gross).toBe(119.0);
   });
 });

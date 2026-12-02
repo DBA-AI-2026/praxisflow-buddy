@@ -8,6 +8,7 @@ export const FIBU_CSV_HEADERS = [
   "Konto (Soll)", "Gegenkonto (Haben)",
   "Nettobetrag", "USt-Satz %", "USt-Betrag", "Bruttobetrag", "Währung",
   "Vorgangstyp", "Batch-Referenz", "Event-ID",
+  "Nachtrag aus Vormonat",
 ];
 
 export const SKR03_ACCOUNT_MAP: Record<string, { debit: string; credit: string; label: string }> = {
@@ -67,6 +68,44 @@ export function formatGermanDate(isoDateOrTs: string | null | undefined): string
   return `${parts[2]}.${parts[1]}.${parts[0]}`;
 }
 
+/** Converts local 00:00:00 on YYYY-MM-DD in Europe/Berlin into an exact UTC ISO string (CET/CEST-safe). */
+export function berlinMidnightToUtcIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const guessUtc = Date.UTC(y!, m! - 1, d!, 0, 0, 0);
+  const getOffsetMs = (utcMs: number) => {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Europe/Berlin",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(new Date(utcMs));
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+    const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+    return asUtc - utcMs;
+  };
+  const offset1 = getOffsetMs(guessUtc);
+  const candidate = guessUtc - offset1;
+  const offset2 = getOffsetMs(candidate);
+  return new Date(guessUtc - offset2).toISOString();
+}
+
+export function nextDayIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const next = new Date(Date.UTC(y!, m! - 1, d! + 1));
+  const ny = next.getUTCFullYear();
+  const nm = String(next.getUTCMonth() + 1).padStart(2, "0");
+  const nd = String(next.getUTCDate()).padStart(2, "0");
+  return `${ny}-${nm}-${nd}`;
+}
+
+export function isCarryoverEvent(
+  e: Pick<FibuEventRow, "occurred_at">,
+  periodStartUtc: string | null | undefined,
+): boolean {
+  if (!periodStartUtc) return false;
+  return new Date(e.occurred_at).getTime() < new Date(periodStartUtc).getTime();
+}
+
 export function resolveBaseReferenceId(sourceReferenceId: string | null | undefined): string | null {
   if (!sourceReferenceId) return null;
   const base = sourceReferenceId.split(":")[0];
@@ -89,6 +128,7 @@ export function buildFibuCsvRows(
   events: FibuEventRow[],
   batchRef: string,
   invoiceLookup: Record<string, InvoiceMetaRow> = {},
+  options: { periodStartUtc?: string | null } = {},
 ): string[][] {
   return [
     FIBU_CSV_HEADERS,
@@ -103,6 +143,7 @@ export function buildFibuCsvRows(
       const absTax = Math.abs(tax);
       const absNet = Math.abs(net);
       const taxRate = absTax > 0 && absNet > 0 ? Math.round((absTax / absNet) * 100) : 0;
+      const carryover = isCarryoverEvent(e, options.periodStartUtc);
 
       return [
         formatGermanDate(e.occurred_at),
@@ -122,6 +163,7 @@ export function buildFibuCsvRows(
         e.event_type,
         batchRef,
         e.id,
+        carryover ? "ja" : "nein",
       ];
     }),
   ];
@@ -131,18 +173,37 @@ export function serializeCsvWithBom(rows: string[][]): string {
   return "\uFEFF" + rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\n");
 }
 
-export function getPreviousMonthPeriod(now: Date): { periodFrom: string; periodTo: string; periodLabel: string } {
-  const year = now.getUTCMonth() === 0 ? now.getUTCFullYear() - 1 : now.getUTCFullYear();
-  const monthIdx = now.getUTCMonth() === 0 ? 11 : now.getUTCMonth() - 1;
+export function getPreviousMonthPeriod(now: Date): {
+  periodFrom: string;
+  periodTo: string;
+  periodLabel: string;
+  startUtc: string;
+  endExclusiveUtc: string;
+} {
+  const berlinParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(now);
+  const curYear = Number(berlinParts.find((p) => p.type === "year")?.value ?? now.getUTCFullYear());
+  const curMonth = Number(berlinParts.find((p) => p.type === "month")?.value ?? now.getUTCMonth() + 1); // 1..12
+
+  const year = curMonth === 1 ? curYear - 1 : curYear;
+  const monthIdx = curMonth === 1 ? 11 : curMonth - 2; // 0..11
   const monthNum = String(monthIdx + 1).padStart(2, "0");
   const lastDay = new Date(Date.UTC(year, monthIdx + 1, 0)).getUTCDate();
+  const periodFrom = `${year}-${monthNum}-01`;
+  const periodTo = `${year}-${monthNum}-${String(lastDay).padStart(2, "0")}`;
+  const curMonthFirst = `${curYear}-${String(curMonth).padStart(2, "0")}-01`;
   const monthNames = [
     "Januar", "Februar", "März", "April", "Mai", "Juni",
     "Juli", "August", "September", "Oktober", "November", "Dezember",
   ];
   return {
-    periodFrom: `${year}-${monthNum}-01`,
-    periodTo: `${year}-${monthNum}-${String(lastDay).padStart(2, "0")}`,
+    periodFrom,
+    periodTo,
     periodLabel: `${monthNames[monthIdx]} ${year}`,
+    startUtc: berlinMidnightToUtcIso(periodFrom),
+    endExclusiveUtc: berlinMidnightToUtcIso(curMonthFirst),
   };
 }

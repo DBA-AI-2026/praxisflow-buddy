@@ -4,11 +4,14 @@ import { Resend } from "npm:resend@4.0.0";
 import { authenticateCronRequest } from "../_shared/cron-auth.ts";
 import { requireActiveRole } from "../_shared/auth.ts";
 import {
+  berlinMidnightToUtcIso,
   buildFibuCsvRows,
   findUncontieredEventTypes,
   formatGermanDate,
   getPreviousMonthPeriod,
+  isCarryoverEvent,
   isExportableFibuEvent,
+  nextDayIso,
   resolveBaseReferenceId,
   serializeCsvWithBom,
   type FibuEventRow,
@@ -102,12 +105,16 @@ export function createFibuMonthlyExportHandler(deps: FibuMailExportDeps = {}) {
     let periodFrom: string;
     let periodTo: string;
     let periodLabel: string;
+    let startUtc: string;
+    let endExclusiveUtc: string;
 
     if (isCron) {
       const prev = getPreviousMonthPeriod(now);
       periodFrom = prev.periodFrom;
       periodTo = prev.periodTo;
       periodLabel = prev.periodLabel;
+      startUtc = prev.startUtc;
+      endExclusiveUtc = prev.endExclusiveUtc;
     } else {
       const rawFrom = typeof body.period_from === "string" ? body.period_from.trim() : "";
       const rawTo = typeof body.period_to === "string" ? body.period_to.trim() : "";
@@ -120,6 +127,8 @@ export function createFibuMonthlyExportHandler(deps: FibuMailExportDeps = {}) {
         typeof body.period_label === "string" && body.period_label.trim()
           ? body.period_label.trim()
           : `${formatGermanDate(periodFrom)} – ${formatGermanDate(periodTo)}`;
+      startUtc = berlinMidnightToUtcIso(periodFrom);
+      endExclusiveUtc = berlinMidnightToUtcIso(nextDayIso(periodTo));
     }
 
     try {
@@ -164,15 +173,20 @@ export function createFibuMonthlyExportHandler(deps: FibuMailExportDeps = {}) {
           : DEFAULT_RECIPIENT;
       const lockingEnabled = settingVal.locking_enabled === true;
 
-      // Load approved, open events in period
-      const { data: rawEvents, error: eventsErr } = await db
+      // Load approved, open events:
+      // - Automatic monthly cron: ALL open approved events with occurred_at < endExclusiveUtc (includes Nachzügler from earlier months)
+      // - Manual send: events within [startUtc, endExclusiveUtc) in Europe/Berlin time
+      let eventsQuery = db
         .from("fibu_events")
         .select("*")
-        .gte("occurred_at", periodFrom)
-        .lte("occurred_at", `${periodTo}T23:59:59.999Z`)
+        .lt("occurred_at", endExclusiveUtc)
         .eq("status", "approved")
         .eq("export_status", "open")
         .order("occurred_at", { ascending: true });
+      if (!isCron) {
+        eventsQuery = eventsQuery.gte("occurred_at", startUtc);
+      }
+      const { data: rawEvents, error: eventsErr } = await eventsQuery;
       if (eventsErr) throw eventsErr;
 
       const exportableEvents = ((rawEvents ?? []) as FibuEventRow[]).filter(isExportableFibuEvent);
@@ -187,6 +201,11 @@ export function createFibuMonthlyExportHandler(deps: FibuMailExportDeps = {}) {
       const netTotal = Math.round(exportableEvents.reduce((s, e) => s + Number(e.amount_net), 0) * 100) / 100;
       const taxTotal = Math.round(exportableEvents.reduce((s, e) => s + Number(e.tax_amount), 0) * 100) / 100;
       const grossTotal = Math.round(exportableEvents.reduce((s, e) => s + Number(e.amount_gross), 0) * 100) / 100;
+
+      const carryoverEvents = exportableEvents.filter((e) => isCarryoverEvent(e, startUtc));
+      const carryoverNetTotal = Math.round(carryoverEvents.reduce((s, e) => s + Number(e.amount_net), 0) * 100) / 100;
+      const carryoverTaxTotal = Math.round(carryoverEvents.reduce((s, e) => s + Number(e.tax_amount), 0) * 100) / 100;
+      const carryoverGrossTotal = Math.round(carryoverEvents.reduce((s, e) => s + Number(e.amount_gross), 0) * 100) / 100;
 
       // Enrich with invoice metadata
       const invoiceIds = Array.from(
@@ -262,7 +281,7 @@ export function createFibuMonthlyExportHandler(deps: FibuMailExportDeps = {}) {
         if (completeErr) throw completeErr;
       }
 
-      const csvRows = buildFibuCsvRows(exportableEvents, batchRef, invoiceLookup);
+      const csvRows = buildFibuCsvRows(exportableEvents, batchRef, invoiceLookup, { periodStartUtc: startUtc });
       const csvContent = serializeCsvWithBom(csvRows);
       const safePeriodSlug = `${periodFrom}_${periodTo}`;
       const filename = lockingEnabled && batchId
@@ -277,6 +296,16 @@ export function createFibuMonthlyExportHandler(deps: FibuMailExportDeps = {}) {
         ? `Festgeschrieben (Exportnummer ${esc(batchRef)})`
         : "Vorschau (ohne Festschreibung)";
 
+      const carryoverHtml = carryoverEvents.length > 0
+        ? `
+          <h3 style="margin: 16px 0 6px; font-size: 14px;">Davon Nachträge aus früheren Monaten</h3>
+          <table style="border-collapse: collapse; width: 100%; margin-bottom: 16px; background: #fffbeb;">
+            <tr><td style="padding: 6px 8px; border-bottom: 1px solid #fde68a;"><strong>Anzahl Nachträge</strong></td><td style="padding: 6px 8px; border-bottom: 1px solid #fde68a;">${carryoverEvents.length}</td></tr>
+            <tr><td style="padding: 6px 8px; border-bottom: 1px solid #fde68a;"><strong>Nachträge Netto / USt / Brutto</strong></td><td style="padding: 6px 8px; border-bottom: 1px solid #fde68a;">${esc(fmtEurDe(carryoverNetTotal))} / ${esc(fmtEurDe(carryoverTaxTotal))} / <strong>${esc(fmtEurDe(carryoverGrossTotal))}</strong></td></tr>
+          </table>
+        `
+        : `<p style="font-size: 13px; color: #4b5563; margin: 0 0 16px;">Nachträge aus früheren Monaten: 0 (0,00 €)</p>`;
+
       const html = `
         <div style="font-family: Arial, sans-serif; color: #1f2937; max-width: 640px;">
           <h2 style="margin-bottom: 8px;">${esc(subject)}</h2>
@@ -289,6 +318,7 @@ export function createFibuMonthlyExportHandler(deps: FibuMailExportDeps = {}) {
             <tr><td style="padding: 6px 8px; border-bottom: 1px solid #e5e7eb;"><strong>Summe Umsatzsteuer</strong></td><td style="padding: 6px 8px; border-bottom: 1px solid #e5e7eb;">${esc(fmtEurDe(taxTotal))}</td></tr>
             <tr><td style="padding: 6px 8px; border-bottom: 1px solid #e5e7eb;"><strong>Summe Brutto</strong></td><td style="padding: 6px 8px; border-bottom: 1px solid #e5e7eb;"><strong>${esc(fmtEurDe(grossTotal))}</strong></td></tr>
           </table>
+          ${carryoverHtml}
           <p style="font-size: 12px; color: #6b7280;">Dateiname: ${esc(filename)}</p>
         </div>
       `;
@@ -323,6 +353,10 @@ export function createFibuMonthlyExportHandler(deps: FibuMailExportDeps = {}) {
         net_total: netTotal,
         tax_total: taxTotal,
         gross_total: grossTotal,
+        carryover_count: carryoverEvents.length,
+        carryover_net_total: carryoverNetTotal,
+        carryover_tax_total: carryoverTaxTotal,
+        carryover_gross_total: carryoverGrossTotal,
         mode: lockingEnabled && batchId ? "locked" : "preview",
         trigger,
         batch_reference: batchId ? batchRef : null,
