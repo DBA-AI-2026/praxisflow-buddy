@@ -10,6 +10,7 @@ import { format, isSameDay, startOfDay, subDays } from "date-fns";
 import {
   Activity,
   AlertTriangle,
+  CalendarX2,
   FileText,
   Key,
   Loader2,
@@ -34,6 +35,7 @@ import type {
   UseKundenDialogDataResult,
 } from "@/hooks/useKundenDialogData";
 import { CASE_TYPE_LABELS } from "@/lib/contractCaseActions";
+import { formatIsoDayFull } from "@/lib/contractLifecycle";
 import {
   CONTRACT_STATUS_CONFIG,
   LEAD_STATUS_CONFIG,
@@ -256,6 +258,33 @@ function renderEvent(event: EventRow): {
         icon: <FileText className="h-4 w-4 text-purple-500" />,
         label: `Vertrag: ${oldLabel} → ${newLabel}`,
         detail: d.source ? `(${d.source})` : undefined,
+      };
+    }
+    case "CONTRACT_CANCELLATION_RECORDED": {
+      const action = String(d.action ?? "recorded");
+      if (action === "revoked") {
+        const prevParts = [
+          d.previous_cancellation_date
+            ? `vorher Kündigung ${formatIsoDayFull(String(d.previous_cancellation_date))}`
+            : null,
+          d.previous_effective_end_date
+            ? `Vertragsende ${formatIsoDayFull(String(d.previous_effective_end_date))}`
+            : null,
+        ].filter(Boolean);
+        return {
+          icon: <CalendarX2 className="h-4 w-4 text-muted-foreground" />,
+          label: "Kündigung widerrufen",
+          detail: prevParts.length ? prevParts.join(" · ") : undefined,
+        };
+      }
+      const parts = [
+        d.cancellation_date ? `Kündigungsdatum ${formatIsoDayFull(String(d.cancellation_date))}` : null,
+        d.effective_end_date ? `Vertragsende ${formatIsoDayFull(String(d.effective_end_date))}` : null,
+      ].filter(Boolean);
+      return {
+        icon: <CalendarX2 className="h-4 w-4 text-warning" />,
+        label: action === "updated" ? "Kündigung geändert" : "Kündigung erfasst",
+        detail: parts.length ? parts.join(" · ") : undefined,
       };
     }
     case "MAIL_SENT_MANDATE":

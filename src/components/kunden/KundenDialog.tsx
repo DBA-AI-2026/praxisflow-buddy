@@ -210,11 +210,27 @@ function DialogShell({
         <PhasenStufenleiste currentPhase={currentPhase} />
       </div>
 
-      {currentStatusLabel && (
-        <div className="flex justify-center">
-          <span className="inline-flex items-center rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
-            {currentStatusLabel}
-          </span>
+      {(data.cancellationDisplay || currentStatusLabel) && (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {data.cancellationDisplay && (
+            <span
+              className={cn(
+                "inline-flex items-center rounded-full px-3 py-1 text-xs font-medium",
+                data.cancellationDisplay.kind === "pending_end"
+                  ? "bg-destructive/10 text-destructive"
+                  : data.cancellationDisplay.kind === "running_out"
+                    ? "bg-warning/15 text-warning-foreground"
+                    : "bg-destructive/10 text-destructive",
+              )}
+            >
+              {data.cancellationDisplay.label}
+            </span>
+          )}
+          {currentStatusLabel && (
+            <span className="inline-flex items-center rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">
+              {currentStatusLabel}
+            </span>
+          )}
         </div>
       )}
 

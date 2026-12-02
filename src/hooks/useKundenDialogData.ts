@@ -25,6 +25,10 @@ import { useToast } from "@/hooks/use-toast";
 import type { KundenPhase } from "@/components/kunden/KundenDialog";
 import { LEAD_STATUS_TOOLTIPS, CONTRACT_STATUS_TOOLTIPS } from "@/lib/statusGlossary";
 import { isStandortHfx } from "@/lib/multiLocation";
+import {
+  getContractCancellationDisplay,
+  type ContractCancellationDisplay,
+} from "@/lib/contractLifecycle";
 import { useProviderStatusMap } from "@/hooks/useProviderStatus";
 import type { ProviderStatusRow } from "@/components/pipeline/QodiaStatusBadges";
 
@@ -170,6 +174,7 @@ export interface UseKundenDialogDataResult {
   ssot: "lead" | "customer";
   derivedPhase: KundenPhase;
   currentStatusLabel: string | null;
+  cancellationDisplay: ContractCancellationDisplay | null;
   header: KundenDialogHeader | null;
   canEditStammdaten: boolean;
   canEditReason: string | null;
@@ -442,6 +447,21 @@ export function useKundenDialogData(
     () => deriveStatusLabel(derivedPhase, leadQ.data ?? null, contractsQ.data ?? []),
     [derivedPhase, leadQ.data, contractsQ.data],
   );
+
+  const cancellationDisplay = useMemo<ContractCancellationDisplay | null>(() => {
+    const list = contractsQ.data ?? [];
+    const activeWithEnd = list
+      .map((c) => getContractCancellationDisplay(c))
+      .filter((d): d is ContractCancellationDisplay => d !== null);
+    const pending = activeWithEnd.find((d) => d.kind === "pending_end");
+    if (pending) return pending;
+    const runningOut = activeWithEnd.find((d) => d.kind === "running_out");
+    if (runningOut) return runningOut;
+    if (list.length > 0 && list.every((c) => (c.status ?? "").toLowerCase() === "beendet")) {
+      return activeWithEnd.find((d) => d.kind === "ended") ?? null;
+    }
+    return null;
+  }, [contractsQ.data]);
 
   /* ---- Header-Block ---- */
   const header: KundenDialogHeader | null = useMemo(() => {
@@ -727,6 +747,7 @@ export function useKundenDialogData(
     ssot,
     derivedPhase,
     currentStatusLabel,
+    cancellationDisplay,
     header,
     canEditStammdaten,
     canEditReason,

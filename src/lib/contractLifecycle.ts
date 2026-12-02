@@ -55,7 +55,7 @@ export function getCancellationPeriodForProducts(
 }
 
 /** Heutiges Datum als ISO-Kalendertag "YYYY-MM-DD" (lokale Kalenderwerte). */
-function todayIso(): string {
+export function todayIsoDay(): string {
   const d = new Date();
   return toIsoDay(d.getFullYear(), d.getMonth(), d.getDate());
 }
@@ -117,7 +117,7 @@ export function isCancelledRunningOut(c: {
 }): boolean {
   if (c.status !== "aktiv") return false;
   if (!c.effective_end_date) return false;
-  return c.effective_end_date >= todayIso();
+  return c.effective_end_date >= todayIsoDay();
 }
 
 /**
@@ -131,5 +131,75 @@ export function isCancellationEffective(c: {
   effective_end_date?: string | null;
 }): boolean {
   if (!c.effective_end_date) return false;
-  return c.effective_end_date < todayIso();
+  return c.effective_end_date < todayIsoDay();
+}
+
+/** Formatiert "YYYY-MM-DD" ohne Zeitzonen-Shift als "TT.MM.". */
+export function formatIsoDayShort(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-");
+  if (!y || !m || !d) return isoDate;
+  return `${d.slice(0, 2)}.${m}.`;
+}
+
+/** Formatiert "YYYY-MM-DD" ohne Zeitzonen-Shift als "TT.MM.JJJJ". */
+export function formatIsoDayFull(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-");
+  if (!y || !m || !d) return isoDate;
+  return `${d.slice(0, 2)}.${m}.${y}`;
+}
+
+export type ContractCancellationDisplay =
+  | { kind: "running_out"; label: string; effectiveEndDate: string }
+  | { kind: "pending_end"; label: string; effectiveEndDate: string }
+  | { kind: "ended"; label: string; effectiveEndDate: string | null };
+
+/**
+ * Abgeleitete Kündigungsanzeige (Modell A) mit drei Zuständen:
+ *  - aktiv + effective_end_date >= heute → „gekündigt – läuft aus zum TT.MM.“
+ *  - aktiv + effective_end_date <  heute → „gekündigt – Beendigung ausstehend zum TT.MM.“
+ *  - status = beendet                    → „Beendet“
+ *  - sonst                               → null
+ */
+export function getContractCancellationDisplay(
+  c: {
+    status?: string | null;
+    effective_end_date?: string | null;
+  },
+  todayOverride?: string,
+): ContractCancellationDisplay | null {
+  const status = (c.status ?? "").toLowerCase();
+  if (status === "beendet") {
+    return { kind: "ended", label: "Beendet", effectiveEndDate: c.effective_end_date ?? null };
+  }
+  if (status === "aktiv" && c.effective_end_date) {
+    const today = todayOverride ?? todayIsoDay();
+    const shortDate = formatIsoDayShort(c.effective_end_date);
+    if (c.effective_end_date >= today) {
+      return {
+        kind: "running_out",
+        label: `gekündigt – läuft aus zum ${shortDate}`,
+        effectiveEndDate: c.effective_end_date,
+      };
+    }
+    return {
+      kind: "pending_end",
+      label: `gekündigt – Beendigung ausstehend zum ${shortDate}`,
+      effectiveEndDate: c.effective_end_date,
+    };
+  }
+  return null;
+}
+
+/**
+ * Einheitliches Prädikat für abgeleitet gekündigte Verträge (Modell A):
+ * aktiv mit gesetztem effective_end_date (läuft aus ODER Beendigung ausstehend)
+ * sowie Altstatus gekuendigt.
+ */
+export function isDerivedCancelled(c: {
+  status?: string | null;
+  effective_end_date?: string | null;
+}): boolean {
+  const status = (c.status ?? "").toLowerCase();
+  if (status === "gekuendigt") return true;
+  return status === "aktiv" && !!c.effective_end_date;
 }

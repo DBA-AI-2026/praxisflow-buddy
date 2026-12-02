@@ -1163,6 +1163,10 @@ export default function Vertraege() {
         // schützt die spätere Bestandskorrektur vor stillem Reset auf den
         // aktuellen Produktwert.
         delete (restRecord as any).cancellation_period_months;
+        // Kündigungs- und Wirkungsdatum werden ausschließlich über die Kündigen-Aktion
+        // (KundenDialog/VertragTab) gepflegt — ein normales Bearbeiten-Speichern darf sie nie leeren/überschreiben.
+        delete (restRecord as any).cancellation_date;
+        delete (restRecord as any).effective_end_date;
         // Vermittlung ist set-once-at-creation und darf durch ein Bearbeiten-
         // Speichern nie überschrieben werden.
         delete (restRecord as any).vermittler_id;

@@ -27,6 +27,7 @@ import {
   KeyRound,
   ListChecks,
   AlertTriangle,
+  CalendarX2,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -110,6 +111,11 @@ import {
 } from "@/lib/contractCaseActions";
 import { QodiaDetailBlock, hasPlanUpgradeProblem } from "@/components/pipeline/QodiaStatusBadges";
 import { FreiKontingentCard } from "@/components/kunden/FreiKontingentCard";
+import { ContractCancellationDialog } from "@/components/kunden/ContractCancellationDialog";
+import {
+  formatIsoDayFull,
+  getContractCancellationDisplay,
+} from "@/lib/contractLifecycle";
 
 interface VertragTabProps {
   data: UseKundenDialogDataResult;
@@ -668,6 +674,7 @@ function ContractCard({
   const start = contract.start_date
     ? new Date(contract.start_date).toLocaleDateString("de-DE")
     : "—";
+  const cancellationDisplay = getContractCancellationDisplay(contract);
 
   const runPdfAction = async (
     kind: "preview" | "download" | "storage",
@@ -750,7 +757,22 @@ function ContractCard({
           />
 
         </div>
-        <ContractStatusPill contract={contract} onChange={onStatusChange} busy={statusBusy} />
+        <div className="flex items-center gap-2 flex-wrap">
+          {cancellationDisplay && cancellationDisplay.kind !== "ended" && (
+            <Badge
+              variant="outline"
+              className={cn(
+                "text-xs font-medium",
+                cancellationDisplay.kind === "pending_end"
+                  ? "border-destructive/40 bg-destructive/10 text-destructive"
+                  : "border-warning/40 bg-warning/10 text-warning-foreground",
+              )}
+            >
+              {cancellationDisplay.label}
+            </Badge>
+          )}
+          <ContractStatusPill contract={contract} onChange={onStatusChange} busy={statusBusy} />
+        </div>
       </div>
 
       {/* Pre-System-Hinweis: aktiv ohne Stripe-Customer (= kein SEPA-Mandat hinterlegt) */}
@@ -767,6 +789,12 @@ function ContractCard({
         <Field label="Preis" value={price} />
         <Field label="Laufzeit" value={laufzeit} />
         <Field label="Start" value={start} />
+        {contract.cancellation_date && (
+          <Field label="Kündigung am" value={formatIsoDayFull(String(contract.cancellation_date))} />
+        )}
+        {contract.effective_end_date && (
+          <Field label="Vertragsende" value={formatIsoDayFull(String(contract.effective_end_date))} />
+        )}
       </div>
 
       {hasPlanUpgradeProblem(qodiaStatus) && (
@@ -849,9 +877,11 @@ function ContractCard({
 function ContractActions({ contract }: { contract: ContractRow }) {
   const { toast } = useToast();
   const { user } = useAuth();
+  const { isAdmin } = useUserRole();
   const queryClient = useQueryClient();
   const [pending, setPending] = useState<"mandate" | "resend-mandate" | "link" | "confirm" | "send-contract" | null>(null);
   const [confirmOpen, setConfirmOpen] = useState<"resend-mandate" | "confirm" | "send-contract" | null>(null);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
 
   const status = (contract.status ?? "entwurf").toLowerCase();
   const mandateSent = !!contract.mandate_email_sent_at;
@@ -1114,6 +1144,21 @@ function ContractActions({ contract }: { contract: ContractRow }) {
           </Button>
         )}
 
+        {phase === "aktiv" && isAdmin && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5 text-destructive hover:text-destructive"
+            disabled={anyPending}
+            onClick={() => setCancelDialogOpen(true)}
+          >
+            <CalendarX2 className="h-3.5 w-3.5" />
+            {contract.cancellation_date || contract.effective_end_date
+              ? "Kündigung ändern / widerrufen"
+              : "Kündigung erfassen"}
+          </Button>
+        )}
+
         {/* Pre-System-Vertrag: aktiv ohne Stripe-Customer → Mandat-Mail nachträglich auslösen.
             Erst-Versand (kein mandate_email_sent_at): direkt mit force=false.
             Erneut-Versand (mandate_email_sent_at gesetzt, Stripe-ID aber weiterhin NULL):
@@ -1144,6 +1189,14 @@ function ContractActions({ contract }: { contract: ContractRow }) {
             ? "Alternativ: Status manuell über die Status-Pille setzen."
             : "Keine E-Mail-Adresse hinterlegt. Alternativ: Status manuell über die Status-Pille setzen."}
         </p>
+      )}
+
+      {phase === "aktiv" && isAdmin && (
+        <ContractCancellationDialog
+          contract={contract}
+          open={cancelDialogOpen}
+          onOpenChange={setCancelDialogOpen}
+        />
       )}
 
       <AlertDialog

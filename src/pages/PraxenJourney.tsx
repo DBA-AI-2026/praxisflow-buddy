@@ -11,7 +11,11 @@ import {
   Eye, ChevronDown, CalendarCheck, Mail, FileCheck,
 } from "lucide-react";
 import { format, differenceInDays } from "date-fns";
-import { isWaitingForMandate } from "@/lib/contractLifecycle";
+import {
+  getContractCancellationDisplay,
+  isDerivedCancelled,
+  isWaitingForMandate,
+} from "@/lib/contractLifecycle";
 import { countDistinctCustomers } from "@/lib/multiLocation";
 import { isTestHfx } from "@/lib/testData";
 import { de } from "date-fns/locale";
@@ -1440,7 +1444,7 @@ function KundenTab({ search, highlightId, matchesTeamFilter }: { search: string;
 
       let query = supabase
         .from("contracts")
-        .select("id, customer_name, hfx_customer_number, mp_nr, email, praxis, vorname, nachname, product_name, monthly_price, start_date, end_date, status, plz, ort, customer_id, sales_partner_name, sales_partner_id, created_by")
+        .select("id, customer_name, hfx_customer_number, mp_nr, email, praxis, vorname, nachname, product_name, monthly_price, start_date, end_date, cancellation_date, effective_end_date, status, plz, ort, customer_id, sales_partner_name, sales_partner_id, created_by")
         .in("status", KUNDEN_STATUSES)
         .order("start_date", { ascending: false });
 
@@ -1487,8 +1491,13 @@ function KundenTab({ search, highlightId, matchesTeamFilter }: { search: string;
   const providerFlags = qodiaFlags;
 
   // Phase 3: Pillen zählen distinkte Kunden je Status (Contract-vs-Customer)
+  // #17-Invariante: Badge/KPI/Liste teilen dieselbe Basis (teamContracts + countDistinctCustomers).
+  // Unter Modell A bleiben gekündigte Verträge bis zum Sweep-Kipp 'aktiv'; die Pille „Gekündigt“
+  // filtert/zählt abgeleitet über isDerivedCancelled auf derselben Basis.
   const statusCounts = KUNDEN_STATUSES.reduce((acc, s) => {
-    acc[s] = countDistinctCustomers(teamContracts.filter((c: any) => c.status === s));
+    acc[s] = countDistinctCustomers(
+      teamContracts.filter((c: any) => (s === "gekuendigt" ? isDerivedCancelled(c) : c.status === s)),
+    );
     return acc;
   }, {} as Record<string, number>);
   const alleCustomerCount = countDistinctCustomers(teamContracts as any);
@@ -1498,7 +1507,9 @@ function KundenTab({ search, highlightId, matchesTeamFilter }: { search: string;
   // Deduplicate by hfx_customer_number for cleaner view
   const statusFiltered = statusFilter === "alle"
     ? teamContracts
-    : teamContracts.filter((c: any) => c.status === statusFilter);
+    : statusFilter === "gekuendigt"
+      ? teamContracts.filter((c: any) => isDerivedCancelled(c))
+      : teamContracts.filter((c: any) => c.status === statusFilter);
 
   // Deduplicate for cleaner view.
   // Phase 1a: Primärer Dedup-Key ist customer_id (Klammer über Träger + Standorte).
@@ -1598,7 +1609,15 @@ function KundenTab({ search, highlightId, matchesTeamFilter }: { search: string;
             ) : (filtered as any[]).map((c) => {
               const praxisLabel = c.praxis || c.customer_name || "–";
               const arztLabel = [c.vorname, c.nachname].filter(Boolean).join(" ");
-              const sc = kundenStatusCfg[c.status] ?? kundenStatusCfg.aktiv;
+              const cancelDisplay = getContractCancellationDisplay(c);
+              const sc =
+                cancelDisplay?.kind === "pending_end"
+                  ? { label: cancelDisplay.label, cls: "bg-destructive/10 text-destructive" }
+                  : cancelDisplay?.kind === "running_out"
+                    ? { label: cancelDisplay.label, cls: "bg-warning/15 text-warning-foreground" }
+                    : cancelDisplay?.kind === "ended"
+                      ? kundenStatusCfg.beendet
+                      : (kundenStatusCfg[c.status] ?? kundenStatusCfg.aktiv);
               // Build per-product onboarding inputs covering ALL products this customer has,
               // so Mix-contracts (GOÄ + EBM) show two rows per cell.
               const customerProductRows = c.customer_id ? (customerContractsMap[c.customer_id] ?? []) : [];
@@ -1856,7 +1875,7 @@ export default function PraxenJourney() {
     queryKey: ["kpi-contracts-all", user?.id],
     queryFn: async () => {
       if (isTippgeber) return [];
-      let q = supabase.from("contracts").select("id, status, created_at, start_date, hfx_customer_number, customer_id, praxis, customer_name, sales_partner_id, created_by, monthly_price, updated_at, mandate_email_sent_at, customer_confirmed_at");
+      let q = supabase.from("contracts").select("id, status, created_at, start_date, cancellation_date, effective_end_date, hfx_customer_number, customer_id, praxis, customer_name, sales_partner_id, created_by, monthly_price, updated_at, mandate_email_sent_at, customer_confirmed_at");
       if (isSalesPartner && user?.id) q = q.or(`sales_partner_id.eq.${user.id},created_by.eq.${user.id}`);
       const { data } = await q;
       return data ?? [];
