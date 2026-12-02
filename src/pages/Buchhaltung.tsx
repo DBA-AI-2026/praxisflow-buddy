@@ -59,6 +59,7 @@ import {
   History,
   Pencil,
   Ban,
+  Mail,
 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { useAuth } from "@/hooks/useAuth";
@@ -67,6 +68,21 @@ import { useToast } from "@/hooks/use-toast";
 import { useLexwareIntegration } from "@/hooks/useLexwareIntegration";
 import { format, startOfMonth, endOfMonth, subMonths } from "date-fns";
 import { de } from "date-fns/locale";
+
+import {
+  REVENUE_EVENT_TYPES,
+  SKR03_ACCOUNT_MAP,
+  NON_BOOKABLE_EVENT_TYPES,
+  EVENT_TYPE_LABELS,
+  buildFibuCsvRows,
+  buildRevenueCsvRows,
+  findUncontieredEventTypes,
+  isExportableFibuEvent,
+  isStornoEvent,
+  resolveBaseReferenceId,
+  summarizeRevenueEvents,
+  type InvoiceMetadata,
+} from "@/lib/fibuExport";
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
@@ -85,39 +101,6 @@ import { downloadCsv } from "@/lib/csv";
 // Lexware-compatible header sets
 const REVENUE_HEADERS = ["Datum", "Belegnummer", "Buchungstext", "Konto", "Gegenkonto", "Nettobetrag", "USt-Satz %", "USt-Betrag", "Bruttobetrag", "Kostenstelle", "Zahlungsart"];
 const COST_HEADERS = ["Datum", "Belegnummer", "Buchungstext", "Lieferant", "Kostenkategorie", "Kunde", "HFX-Nr", "Produkt", "Konto", "Gegenkonto", "Nettobetrag", "USt-Satz %", "USt-Betrag", "Bruttobetrag"];
-
-// FiBu booking-format CSV headers (clean, auditable booking records)
-const FIBU_CSV_HEADERS = [
-  "Buchungsdatum", "Belegdatum", "Belegnummer", "Buchungstext",
-  "Kundennummer", "Rechnungsnummer", "Produkt",
-  "Konto (Soll)", "Gegenkonto (Haben)",
-  "Nettobetrag", "USt-Satz %", "USt-Betrag", "Bruttobetrag", "Währung",
-  "Vorgangstyp", "Batch-Referenz", "Event-ID",
-];
-
-// SKR03 Kontenrahmen – Mapping event_type → debit_account / credit_account
-const SKR03_ACCOUNT_MAP: Record<string, { debit: string; credit: string; label: string }> = {
-  invoice_base_fee_created:      { debit: "1200", credit: "8400", label: "Erlös Grundgebühr" },
-  invoice_usage_created:         { debit: "1200", credit: "8400", label: "Erlös Verbrauch" },
-  invoice_created:               { debit: "1200", credit: "8400", label: "Erlös Rechnung" },
-  vendor_cost_created:           { debit: "3300", credit: "1600", label: "Fremdleistung/Kosten" },
-  // TODO: unused event_type, siehe Kontierungs-Audit
-  commission_created:            { debit: "4780", credit: "1600", label: "Provision Vertrieb" },
-  internal_sales_bonus_reference:{ debit: "4780", credit: "1600", label: "Provision Vertrieb" },
-  cancellation_created:          { debit: "8400", credit: "1200", label: "Storno/Gutschrift" },
-  correction_created:            { debit: "8400", credit: "1200", label: "Korrektur" },
-  payment_received:              { debit: "1800", credit: "1200", label: "Zahlungseingang" },
-  refund_created:                { debit: "1200", credit: "1800", label: "Erstattung" },
-};
-const DEFAULT_ACCOUNTS = { debit: "9999", credit: "9999", label: "Sonstiger Vorfall" };
-
-// Nicht-buchungsrelevante Event-Typen — bleiben in DB/Ansicht sichtbar,
-// werden aber NIE in einen Export-Batch oder in die CSV aufgenommen.
-const NON_BOOKABLE_EVENT_TYPES = new Set<string>([
-  "payment_received_reference",
-  "payment_failed_reference",
-  "auto_invoice_charge_failed",
-]);
 
 // Legacy Lexware Kontenrahmen (for legacy direct exports)
 const REVENUE_ACCOUNT = "8400";
@@ -214,20 +197,6 @@ function FibuExportStatusBadge({ exportStatus }: { exportStatus: string }) {
   }
 }
 
-const EVENT_TYPE_LABELS: Record<string, string> = {
-  invoice_base_fee_created: "Grundgebühr",
-  invoice_usage_created: "Verbrauchsrechnung",
-  invoice_created: "Erlös Rechnung",
-  payment_received_reference: "Zahlungseingang",
-  partner_commission_approved: "Partner-Provision",
-  tipster_commission_released: "Tippgeber-Provision",
-  internal_sales_bonus_reference: "Internes Bonus",
-  vendor_cost_created: "Kosten",
-  credit_note_created: "Gutschrift",
-  correction_created: "Korrektur",
-  cancellation_created: "Storno",
-};
-
 // ─── main component ──────────────────────────────────────────────────────────
 
 export default function Buchhaltung() {
@@ -252,6 +221,11 @@ export default function Buchhaltung() {
   const [correctionEventId, setCorrectionEventId] = useState<string | null>(null);
   const [correctionReason, setCorrectionReason] = useState("");
   const [exportConfirmOpen, setExportConfirmOpen] = useState(false);
+
+  // Phase 3: Monthly FiBu Mail Export settings & trigger
+  const [fibuRecipientEmail, setFibuRecipientEmail] = useState("peters@carecapital.de");
+  const [fibuLockingEnabled, setFibuLockingEnabled] = useState(false);
+  const [fibuMailSending, setFibuMailSending] = useState(false);
 
   // Manual billing trigger state
   const [billingDialogOpen, setBillingDialogOpen] = useState(false);
@@ -514,6 +488,90 @@ export default function Buchhaltung() {
     },
   });
 
+  // C4 Phase 2: Revenue FiBu events (Single Source of Truth for Kachel, Reiter Erlöse, CSV Erlöse)
+  const { data: revenueEventsData = { events: [] as FibuEvent[], invoiceLookup: {} as Record<string, InvoiceMetadata> }, isLoading: revEventsLoading } = useQuery({
+    queryKey: ["fibu-revenue-events", effectiveFrom, effectiveTo],
+    queryFn: async () => {
+      const { data, error } = await (supabase as any)
+        .from("fibu_events")
+        .select("*")
+        .in("event_type", [...REVENUE_EVENT_TYPES])
+        .gte("occurred_at", effectiveFrom)
+        .lte("occurred_at", effectiveTo + "T23:59:59.999Z")
+        .order("occurred_at", { ascending: false });
+      if (error) throw error;
+      const events = (data as FibuEvent[]) || [];
+      const invoiceIds = Array.from(
+        new Set(
+          events
+            .map((e) => resolveBaseReferenceId(e.source_reference_id))
+            .filter((id): id is string => Boolean(id)),
+        ),
+      );
+      const invoiceLookup: Record<string, InvoiceMetadata> = {};
+      if (invoiceIds.length > 0) {
+        const { data: invData } = await supabase
+          .from("invoices")
+          .select("id, invoice_number, invoice_date, customer_number, customer_name")
+          .in("id", invoiceIds);
+        for (const inv of (invData || []) as InvoiceMetadata[]) {
+          invoiceLookup[inv.id] = inv;
+        }
+      }
+      return { events, invoiceLookup };
+    },
+  });
+  const revenueEvents = revenueEventsData?.events ?? [];
+  const revenueInvoiceLookup = revenueEventsData?.invoiceLookup ?? {};
+
+  // C4 Phase 3: Admin FiBu mail export settings (app_settings)
+  const { data: fibuExportSettings } = useQuery({
+    queryKey: ["fibu-export-settings"],
+    queryFn: async () => {
+      const { data, error } = await (supabase as any)
+        .from("app_settings")
+        .select("value")
+        .eq("key", "fibu_export_settings")
+        .maybeSingle();
+      if (error) throw error;
+      const val = (data?.value ?? {}) as { recipient_email?: string; locking_enabled?: boolean };
+      return {
+        recipient_email: val.recipient_email || "peters@carecapital.de",
+        locking_enabled: val.locking_enabled === true,
+      };
+    },
+    enabled: isAdmin && !isFibu,
+  });
+
+  useEffect(() => {
+    if (fibuExportSettings) {
+      setFibuRecipientEmail(fibuExportSettings.recipient_email);
+      setFibuLockingEnabled(fibuExportSettings.locking_enabled);
+    }
+  }, [fibuExportSettings]);
+
+  const saveFibuExportSettingsMutation = useMutation({
+    mutationFn: async (next: { recipient_email: string; locking_enabled: boolean }) => {
+      if (!isAdmin) throw new Error("Keine Berechtigung");
+      const trimmed = next.recipient_email.trim();
+      if (!trimmed || !trimmed.includes("@")) throw new Error("Bitte eine gültige E-Mail-Adresse eingeben.");
+      const { error } = await (supabase as any)
+        .from("app_settings")
+        .upsert({
+          key: "fibu_export_settings",
+          value: { recipient_email: trimmed, locking_enabled: next.locking_enabled },
+          updated_by: user?.id,
+          updated_at: new Date().toISOString(),
+        });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast({ title: "FiBu-Einstellungen gespeichert" });
+      queryClient.invalidateQueries({ queryKey: ["fibu-export-settings"] });
+    },
+    onError: (e: Error) => toast({ title: "Fehler", description: e.message, variant: "destructive" }),
+  });
+
   // Commission payouts from persisted commission_payouts table (replaces live calculation)
   const { data: commissions = [], isLoading: commLoading } = useQuery({
     queryKey: ["accounting-commissions", effectiveFrom, effectiveTo],
@@ -597,30 +655,71 @@ export default function Buchhaltung() {
     enabled: tab === "export-protokoll",
   });
 
-  const totalRevenue = revenues.reduce((s: number, r: any) => s + (r.gross_amount ?? 0), 0);
+  const revenueSummary = summarizeRevenueEvents(revenueEvents);
+  const invoiceRevenueNet = Math.round(revenues.reduce((s: number, r: any) => s + (Number(r.net_amount) || 0), 0) * 100) / 100;
+  const invoiceRevenueGross = Math.round(revenues.reduce((s: number, r: any) => s + (Number(r.gross_amount) || 0), 0) * 100) / 100;
+  const reconciliationDiffNet = Math.round((revenueSummary.netTotal - invoiceRevenueNet) * 100) / 100;
+  const reconciliationDiffGross = Math.round((revenueSummary.grossTotal - invoiceRevenueGross) * 100) / 100;
+  const hasReconciliationDiff = Math.abs(reconciliationDiffNet) > 0.01 || Math.abs(reconciliationDiffGross) > 0.01;
+
   const externalCommissions = commissions.filter((c: any) => c.commission_role !== "ad");
   const internalCommissions = commissions.filter((c: any) => c.commission_role === "ad");
   const totalCommission = externalCommissions.reduce((s: number, c: any) => s + Number(c.commission_amount), 0);
   const totalCosts = costs.reduce((s: number, c: any) => s + (c.gross_amount ?? 0), 0);
 
-  // Exportable fibu events (status=approved AND export_status=open)
-  const exportableFibuEvents = fibuEvents.filter(
-    (e: any) =>
-      e.status === "approved" &&
-      e.export_status === "open" &&
-      !NON_BOOKABLE_EVENT_TYPES.has(e.event_type),
-  );
+  // Exportable fibu events (status=approved AND export_status=open AND bookable)
+  const exportableFibuEvents = fibuEvents.filter((e: any) => isExportableFibuEvent(e));
+
+  // ── C4 Phase 2: CSV „Erlöse“ (aus fibu_events, Semikolon + Komma) ──
+  const exportRevenueEventsCsv = () => {
+    const rows = buildRevenueCsvRows(revenueEvents, revenueInvoiceLookup);
+    const label = periodMode === "month" ? selectedMonth : `${effectiveFrom}_${effectiveTo}`;
+    downloadCsv(rows, `HFX_Erloese_${label}.csv`);
+    toast({ title: "CSV-Export erfolgreich", description: `${revenueEvents.length} Erlös-Vorfälle exportiert.` });
+  };
+
+  // ── C4 Phase 3: Manueller Mail-Versand „Jetzt an Fibu senden“ (Admin) ──
+  const handleSendFibuMail = async () => {
+    if (!isAdmin) return;
+    setFibuMailSending(true);
+    try {
+      const periodLabel = periodMode === "month"
+        ? (MONTH_OPTIONS.find((m) => m.value === selectedMonth)?.label ?? selectedMonth)
+        : `${fmtDate(effectiveFrom)} – ${fmtDate(effectiveTo)}`;
+      const { data, error } = await supabase.functions.invoke("fibu-monthly-export", {
+        body: {
+          period_from: effectiveFrom,
+          period_to: effectiveTo,
+          period_label: periodLabel,
+        },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      toast({
+        title: data?.mode === "locked" ? "FiBu-Export festgeschrieben & versendet" : "Export-Vorschau an Fibu versendet",
+        description: `${data?.record_count ?? 0} Vorfälle (${fmtEur(Number(data?.net_total ?? 0))} netto) an ${data?.recipient ?? fibuRecipientEmail}.`,
+      });
+      queryClient.invalidateQueries({ queryKey: ["fibu-events"] });
+      queryClient.invalidateQueries({ queryKey: ["fibu-revenue-events"] });
+      queryClient.invalidateQueries({ queryKey: ["fibu-export-batches"] });
+    } catch (e: any) {
+      toast({ title: "Versand fehlgeschlagen", description: e.message || "Unbekannter Fehler", variant: "destructive" });
+    } finally {
+      setFibuMailSending(false);
+    }
+  };
 
   // ── Legacy CSV exports (Direktexport) ──
-  const exportRevenues = () => {
+  const exportLegacyManualRevenues = () => {
+    if (!isAdmin) return;
     const rows = [REVENUE_HEADERS, ...revenues.map((r: any) => [
       fmtDate(r.invoice_date), r.invoice_number, `Rechnung ${r.customer_name}`,
       REVENUE_ACCOUNT, REVENUE_CONTRA,
       r.net_amount?.toFixed(2), r.tax_rate?.toFixed(0), r.tax_amount?.toFixed(2), r.gross_amount?.toFixed(2), "", "SEPA"
     ])];
     const label = periodMode === "month" ? selectedMonth : `${effectiveFrom}_${effectiveTo}`;
-    downloadCsv(rows, `HFX_Erlöse_${label}.csv`);
-    toast({ title: "Direktexport erfolgreich", description: `${revenues.length} Erlösbuchungen exportiert (Legacy).` });
+    downloadCsv(rows, `HFX_Alt_Manuelle_Umsaetze_${label}.csv`);
+    toast({ title: "Legacy-Export erfolgreich", description: `${revenues.length} Belege exportiert (Alt: manuelle Umsätze).` });
   };
 
   const exportCommissionsLegacy = () => {
@@ -756,13 +855,7 @@ export default function Buchhaltung() {
     }
     // Guard: block export if any freigegebene, buchungsrelevante Events keinen SKR03-Account haben.
     // DEFAULT_ACCOUNTS (9999) bleibt Konstante, wird aber im Export-Pfad NICHT mehr stillschweigend verwendet.
-    const uncontieredTypes = Array.from(
-      new Set(
-        exportableFibuEvents
-          .filter((e: any) => !SKR03_ACCOUNT_MAP[e.event_type])
-          .map((e: any) => e.event_type as string),
-      ),
-    );
+    const uncontieredTypes = findUncontieredEventTypes(exportableFibuEvents);
     if (uncontieredTypes.length > 0) {
       const count = exportableFibuEvents.filter((e: any) => !SKR03_ACCOUNT_MAP[e.event_type]).length;
       toast({
@@ -874,51 +967,7 @@ export default function Buchhaltung() {
   };
 
   const downloadFibuCsv = (events: any[], batchRef: string, _batchId: string, invoiceLookup: Record<string, any> = {}) => {
-    const rows = [
-      FIBU_CSV_HEADERS,
-      ...events.map((e) => {
-        const accounts = SKR03_ACCOUNT_MAP[e.event_type] || DEFAULT_ACCOUNTS;
-
-        // Resolve invoice metadata: source_reference_id may be "uuid" or "uuid:suffix"
-        // Extract base UUID for lookup
-        const baseRefId = e.source_reference_id?.split(":")[0] ?? null;
-        const inv = baseRefId ? invoiceLookup[baseRefId] : null;
-
-        const absTax = Math.abs(Number(e.tax_amount));
-        const absNet = Math.abs(Number(e.amount_net));
-        const taxRate = absTax > 0 && absNet > 0
-          ? Math.round((absTax / absNet) * 100)
-          : 0;
-
-        // Soll/Haben: The SKR03_ACCOUNT_MAP already defines correct accounts per event_type.
-        // cancellation_created / correction_created already have inverted accounts (8400/1200).
-        // Do NOT additionally flip based on negative amounts — that would cause double inversion.
-        // Only flip for event types that are normally positive but appear with negative amounts
-        // (e.g. a refund on an invoice_created event — unlikely but defensive).
-        const isNormallyPositiveType = ["invoice_base_fee_created", "invoice_usage_created", "invoice_created", "vendor_cost_created", "commission_created", "payment_received"].includes(e.event_type);
-        const shouldFlip = isNormallyPositiveType && Number(e.amount_gross) < 0;
-
-        return [
-          e.occurred_at ? fmtDate(e.occurred_at.slice(0, 10)) : "",                  // Buchungsdatum
-          inv?.invoice_date ? fmtDate(inv.invoice_date) : "",                         // Belegdatum
-          inv?.invoice_number ?? e.source_reference_id ?? e.id.slice(0, 8).toUpperCase(), // Belegnummer
-          e.description || accounts.label,                                            // Buchungstext
-          inv?.customer_number ?? "",                                                  // Kundennummer
-          inv?.invoice_number ?? "",                                                   // Rechnungsnummer
-          e.product_name ?? "",                                                        // Produkt
-          shouldFlip ? accounts.credit : accounts.debit,                              // Konto (Soll)
-          shouldFlip ? accounts.debit : accounts.credit,                              // Gegenkonto (Haben)
-          Number(e.amount_net).toFixed(2),                                             // Nettobetrag
-          taxRate > 0 ? String(taxRate) : "",                                          // USt-Satz %
-          Number(e.tax_amount).toFixed(2),                                             // USt-Betrag
-          Number(e.amount_gross).toFixed(2),                                           // Bruttobetrag
-          e.currency ?? "EUR",                                                         // Währung
-          e.event_type,                                                                // Vorgangstyp
-          batchRef,                                                                    // Batch-Referenz
-          e.id,                                                                        // Event-ID
-        ];
-      }),
-    ];
+    const rows = buildFibuCsvRows(events, batchRef, invoiceLookup);
     const label = periodMode === "month" ? selectedMonth : `${effectiveFrom}_${effectiveTo}`;
     downloadCsv(rows, `${batchRef}_FiBu_${label}.csv`);
   };
@@ -1153,9 +1202,14 @@ export default function Buchhaltung() {
             <div className="flex items-center gap-3">
               <div className="rounded-lg p-3 bg-green-500/10"><TrendingUp className="h-5 w-5 text-green-600" /></div>
               <div>
-                <p className="text-sm text-muted-foreground">Erlöse (Brutto)</p>
-                <p className="text-xl font-semibold text-foreground">{fmtEur(totalRevenue)}</p>
-                <p className="text-xs text-muted-foreground">{revenues.length} Rechnungen</p>
+                <p className="text-sm text-muted-foreground">Erlöse</p>
+                <p className="text-xl font-semibold text-foreground">{fmtEur(revenueSummary.netTotal)} <span className="text-xs font-normal text-muted-foreground">netto</span></p>
+                <p className="text-xs text-muted-foreground">
+                  {fmtEur(revenueSummary.grossTotal)} brutto · {revenueSummary.count} Vorfälle
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  davon Stornos {revenueSummary.stornoNetTotal < 0 ? fmtEur(revenueSummary.stornoNetTotal) : "0,00 €"}
+                </p>
               </div>
             </div>
           </div>
@@ -1320,7 +1374,7 @@ export default function Buchhaltung() {
       {/* Tabs */}
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex-wrap h-auto gap-1">
-          <TabsTrigger value="erlöse">Erlöse ({revenues.length})</TabsTrigger>
+          <TabsTrigger value="erlöse">Erlöse ({revenueEvents.length})</TabsTrigger>
           <TabsTrigger value="provisionen">Provisionen ({commissions.length})</TabsTrigger>
           <TabsTrigger value="kosten">Kosten ({costs.length})</TabsTrigger>
           <TabsTrigger value="vorfaelle" className="flex items-center gap-1.5">
@@ -1338,43 +1392,111 @@ export default function Buchhaltung() {
         </TabsList>
 
         {/* ── Erlöse ── */}
-        <TabsContent value="erlöse" className="mt-4">
+        <TabsContent value="erlöse" className="mt-4 space-y-4">
+          {/* Gegenprobe: Erlöse laut Belegen vs. Erlöse laut FiBu-Vorfällen */}
+          <div
+            className={`rounded-lg border p-4 ${hasReconciliationDiff ? "border-destructive/50 bg-destructive/5" : "border-border bg-card"}`}
+            data-testid="fibu-revenue-reconciliation"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <h4 className="text-sm font-semibold text-foreground">Gegenprobe (gewählter Zeitraum)</h4>
+              <Badge
+                variant="outline"
+                className={hasReconciliationDiff ? "bg-destructive/10 text-destructive border-destructive/30" : "bg-green-500/10 text-green-600 border-green-500/20"}
+              >
+                {hasReconciliationDiff ? `Differenz: ${fmtEur(reconciliationDiffNet)} netto` : "Differenz: 0,00 €"}
+              </Badge>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+              <div>
+                <p className="text-xs text-muted-foreground">Erlöse laut Belegen (Rechnungsdatum)</p>
+                <p className="font-semibold text-foreground">{fmtEur(invoiceRevenueNet)} netto</p>
+                <p className="text-xs text-muted-foreground">{fmtEur(invoiceRevenueGross)} brutto · {revenues.length} Belege</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Erlöse laut FiBu-Vorfällen (occurred_at)</p>
+                <p className="font-semibold text-foreground">{fmtEur(revenueSummary.netTotal)} netto</p>
+                <p className="text-xs text-muted-foreground">{fmtEur(revenueSummary.grossTotal)} brutto · {revenueSummary.count} Vorfälle</p>
+              </div>
+              <div>
+                <p className="text-xs text-muted-foreground">Differenz (FiBu − Belege)</p>
+                <p className={`font-semibold ${hasReconciliationDiff ? "text-destructive" : "text-foreground"}`}>
+                  {fmtEur(reconciliationDiffNet)} netto
+                </p>
+                <p className={`text-xs ${hasReconciliationDiff ? "text-destructive" : "text-muted-foreground"}`}>
+                  {fmtEur(reconciliationDiffGross)} brutto
+                </p>
+              </div>
+            </div>
+          </div>
+
           <div className="card-elevated overflow-hidden">
             <div className="flex items-center justify-between p-4 border-b border-border">
               <div>
-                <h3 className="font-semibold text-foreground">Buchungssatz 1: Erlöse</h3>
+                <h3 className="font-semibold text-foreground">Erlöse (FiBu-Vorfälle)</h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Für kontrollierte FiBu-Übergaben bitte den Tab <strong>Geschäftsvorfälle</strong> nutzen.
+                  Soll-Versteuerung nach Belegdatum (<code>fibu_events</code>) inkl. Storno-Gegenbuchungen.
                 </p>
               </div>
-              <Button variant="outline" size="sm" onClick={exportRevenues}>
-                <Download className="h-4 w-4 mr-2" />CSV Direktexport (Legacy)
+              <Button variant="outline" size="sm" onClick={exportRevenueEventsCsv}>
+                <Download className="h-4 w-4 mr-2" />CSV Erlöse
               </Button>
             </div>
             <div className="overflow-x-auto">
-              {revLoading ? (
+              {revEventsLoading || revLoading ? (
                 <div className="flex justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
-              ) : revenues.length === 0 ? (
-                <div className="text-center py-12 text-muted-foreground">Keine Rechnungen im gewählten Zeitraum.</div>
+              ) : revenueEvents.length === 0 ? (
+                <div className="text-center py-12 text-muted-foreground">Keine Erlös-Vorfälle im gewählten Zeitraum.</div>
               ) : (
                 <table className="data-table">
                   <thead className="bg-muted/50">
-                    <tr><th>Datum</th><th>Belegnummer</th><th>Kunde</th><th>Konto</th><th>Netto</th><th>USt %</th><th>USt</th><th>Brutto</th></tr>
+                    <tr>
+                      <th>Datum</th>
+                      <th>Beleg</th>
+                      <th>Kunde</th>
+                      <th>Art</th>
+                      <th className="text-right">Netto</th>
+                      <th className="text-right">USt</th>
+                      <th className="text-right">Brutto</th>
+                      <th>Exportstatus</th>
+                    </tr>
                   </thead>
                   <tbody>
-                    {revenues.map((r: any) => (
-                      <tr key={r.id}>
-                        <td className="text-muted-foreground">{fmtDate(r.invoice_date)}</td>
-                        <td className="font-mono text-xs">{r.invoice_number}</td>
-                        <td className="font-medium text-foreground">{r.customer_name}</td>
-                        <td className="font-mono text-xs text-muted-foreground">{REVENUE_ACCOUNT}/{REVENUE_CONTRA}</td>
-                        <td className="text-right">{fmtEur(r.net_amount)}</td>
-                        <td className="text-right text-muted-foreground">{r.tax_rate}%</td>
-                        <td className="text-right text-muted-foreground">{fmtEur(r.tax_amount)}</td>
-                        <td className="text-right font-semibold text-foreground">{fmtEur(r.gross_amount)}</td>
-                      </tr>
-                    ))}
+                    {revenueEvents.map((e) => {
+                      const baseId = resolveBaseReferenceId(e.source_reference_id);
+                      const inv = baseId ? revenueInvoiceLookup[baseId] : null;
+                      const meta = e.metadata as Record<string, unknown> | null;
+                      const beleg = inv?.invoice_number ?? String(meta?.hfx_invoice_number ?? e.source_reference_id ?? e.id.slice(0, 8).toUpperCase());
+                      const kunde = inv?.customer_name ?? String(meta?.customer_name ?? e.description ?? "–");
+                      const storno = isStornoEvent(e);
+                      return (
+                        <tr key={e.id} className={storno ? "bg-amber-500/5" : ""}>
+                          <td className="text-muted-foreground">{fmtDate(e.occurred_at.slice(0, 10))}</td>
+                          <td className="font-mono text-xs">{beleg}</td>
+                          <td className="font-medium text-foreground">{kunde}</td>
+                          <td>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Badge variant="outline" className="text-xs">{EVENT_TYPE_LABELS[e.event_type] ?? e.event_type}</Badge>
+                              {storno && <Badge variant="outline" className="text-xs bg-amber-500/10 text-amber-700 border-amber-500/30">Gegenbuchung</Badge>}
+                            </div>
+                          </td>
+                          <td className="text-right font-mono">{fmtEur(Number(e.amount_net))}</td>
+                          <td className="text-right font-mono text-muted-foreground">{fmtEur(Number(e.tax_amount))}</td>
+                          <td className="text-right font-mono font-semibold text-foreground">{fmtEur(Number(e.amount_gross))}</td>
+                          <td><FibuExportStatusBadge exportStatus={e.export_status} /></td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
+                  <tfoot className="bg-muted/50 font-semibold border-t-2 border-border">
+                    <tr>
+                      <td colSpan={4}>Summe ({revenueSummary.count} Vorfälle)</td>
+                      <td className="text-right font-mono">{fmtEur(revenueSummary.netTotal)}</td>
+                      <td className="text-right font-mono">{fmtEur(revenueSummary.taxTotal)}</td>
+                      <td className="text-right font-mono">{fmtEur(revenueSummary.grossTotal)}</td>
+                      <td />
+                    </tr>
+                  </tfoot>
                 </table>
               )}
             </div>
@@ -1607,6 +1729,65 @@ export default function Buchhaltung() {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+          {isAdmin && !isFibu && (
+            <div className="card-elevated p-4 space-y-3" data-testid="fibu-mail-export-section">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-semibold text-foreground flex items-center gap-2">
+                    <Mail className="h-4 w-4" />Monatlicher FiBu-Export per Mail
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Automatischer Versand am 15. jedes Monats (06:00 UTC / 07:00 MEZ) für den Vormonat.
+                  </p>
+                </div>
+                <Button size="sm" onClick={handleSendFibuMail} disabled={fibuMailSending}>
+                  {fibuMailSending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Mail className="h-4 w-4 mr-2" />}
+                  Jetzt an Fibu senden
+                </Button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+                <div>
+                  <Label htmlFor="fibu-recipient-email" className="text-xs text-muted-foreground">Fibu-Empfängeradresse</Label>
+                  <Input
+                    id="fibu-recipient-email"
+                    type="email"
+                    value={fibuRecipientEmail}
+                    onChange={(e) => setFibuRecipientEmail(e.target.value)}
+                    placeholder="peters@carecapital.de"
+                    className="mt-1 h-9"
+                  />
+                </div>
+                <div className="flex items-center justify-between rounded-md border border-border px-3 py-2">
+                  <div>
+                    <Label htmlFor="fibu-locking-switch" className="text-sm font-medium">Festschreibung aktiv</Label>
+                    <p className="text-xs text-muted-foreground">
+                      {fibuLockingEnabled ? "Export schreibt fest und sperrt Vorfälle" : "Nur Vorschau ohne Festschreibung"}
+                    </p>
+                  </div>
+                  <Switch
+                    id="fibu-locking-switch"
+                    checked={fibuLockingEnabled}
+                    onCheckedChange={setFibuLockingEnabled}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      saveFibuExportSettingsMutation.mutate({
+                        recipient_email: fibuRecipientEmail,
+                        locking_enabled: fibuLockingEnabled,
+                      })
+                    }
+                    disabled={saveFibuExportSettingsMutation.isPending}
+                  >
+                    Einstellungen speichern
+                  </Button>
+                </div>
+              </div>
             </div>
           )}
           <div className="card-elevated overflow-hidden">
@@ -1999,6 +2180,17 @@ export default function Buchhaltung() {
               </TabsContent>
             </Tabs>
           )}
+          <div className="card-elevated p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">Alt: manuelle Umsätze</h3>
+              <p className="text-xs text-muted-foreground">
+                Bisheriger Legacy-CSV-Export aus Belegen (nur für Administratoren, ersetzt durch Reiter „Erlöse“).
+              </p>
+            </div>
+            <Button variant="outline" size="sm" onClick={exportLegacyManualRevenues}>
+              <Download className="h-4 w-4 mr-2" />Alt: manuelle Umsätze
+            </Button>
+          </div>
         </TabsContent>}
       </Tabs>
 

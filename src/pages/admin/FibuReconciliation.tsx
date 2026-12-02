@@ -102,15 +102,9 @@ export default function FibuReconciliation() {
   const fmt = (n: number | null) => n != null ? new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(n) : "–";
 
   return (
-    <MainLayout title="FiBu Reconciliation" subtitle="Abgleich zwischen Abrechnungsdaten und FiBu-Ereignissen (Phase 1)">
+    <MainLayout title="FiBu Reconciliation" subtitle="Abgleich zwischen Belegen (invoices inkl. Stornos) und FiBu-Erlösvorfällen (fibu_events)">
       <div className="space-y-6">
         <div className="flex items-center justify-between">
-          {legacyCount > 0 && (
-            <div className="flex items-center gap-2 text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded-md px-3 py-1.5">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              <span>{legacyCount} von {totalCount} Datensätzen stammen aus dem Legacy-Pfad (customer_revenues)</span>
-            </div>
-          )}
           <Button variant="outline" size="sm" onClick={() => refetch()} className="ml-auto">
             <RefreshCw className="h-4 w-4 mr-2" />
             Aktualisieren

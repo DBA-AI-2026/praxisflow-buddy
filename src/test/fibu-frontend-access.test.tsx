@@ -45,7 +45,11 @@ vi.mock("@tanstack/react-query", () => ({
           ? productCommissions
           : key === "fibu-completeness"
             ? completeness
-            : [];
+            : key === "fibu-revenue-events"
+              ? { events: [approved], invoiceLookup: {} }
+              : key === "fibu-export-settings"
+                ? { recipient_email: "peters@carecapital.de", locking_enabled: false }
+                : [];
     return { data, isLoading: false, refetch: vi.fn() };
   },
   useMutation: (options: unknown) => ({ mutate: vi.fn(), isPending: false, options }),
@@ -111,10 +115,14 @@ describe("fibu permissions", () => {
     expect(screen.queryByRole("button", { name: "Sperren" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Korrektur erstellen" })).toBeNull();
     expect(screen.queryByRole("button", { name: /exportieren/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Jetzt an Fibu senden" })).toBeNull();
+    expect(screen.queryByTestId("fibu-mail-export-section")).toBeNull();
   });
   it("preserves all three accounting direct CSV exports for fibu", () => {
     open(<Buchhaltung />);
-    expect(screen.getByRole("button", { name: "CSV Direktexport (Legacy)" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "CSV Erlöse" })).toBeVisible();
+    expect(screen.getByTestId("fibu-revenue-reconciliation")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Alt: manuelle Umsätze" })).toBeNull();
     tab(/^Provisionen/);
     expect(screen.getByRole("button", { name: "CSV Direktexport (Legacy)" })).toBeVisible();
     tab(/^Kosten/);
@@ -131,6 +139,8 @@ describe("fibu permissions", () => {
     tab(/Geschäftsvorfälle/);
     expect(screen.getByRole("button", { name: "Freigeben" })).toBeVisible();
     expect(screen.getByRole("button", { name: /exportieren/ })).toBeVisible();
+    expect(screen.getByTestId("fibu-mail-export-section")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Jetzt an Fibu senden" })).toBeVisible();
     expect(screen.getByTestId("fibu-completeness-section")).toBeVisible();
     expect(screen.getByText("Rechnungen ohne Erlös-Vorfall")).toBeVisible();
     expect(screen.getByText("Bezahlte Rechnungen ohne Zahlungsvorfall")).toBeVisible();

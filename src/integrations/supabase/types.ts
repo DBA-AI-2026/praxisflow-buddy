@@ -356,6 +356,13 @@ export type Database = {
             foreignKeyName: "commission_payouts_invoice_id_fkey"
             columns: ["invoice_id"]
             isOneToOne: false
+            referencedRelation: "v_combined_fibu_reconciliation"
+            referencedColumns: ["record_id"]
+          },
+          {
+            foreignKeyName: "commission_payouts_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
             referencedRelation: "v_invoice_fibu_reconciliation"
             referencedColumns: ["invoice_id"]
           },
@@ -1670,6 +1677,13 @@ export type Database = {
             foreignKeyName: "invoice_status_log_invoice_id_fkey"
             columns: ["invoice_id"]
             isOneToOne: false
+            referencedRelation: "v_combined_fibu_reconciliation"
+            referencedColumns: ["record_id"]
+          },
+          {
+            foreignKeyName: "invoice_status_log_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
             referencedRelation: "v_invoice_fibu_reconciliation"
             referencedColumns: ["invoice_id"]
           },
@@ -1795,6 +1809,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "invoices"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "invoices_cancels_invoice_id_fkey"
+            columns: ["cancels_invoice_id"]
+            isOneToOne: false
+            referencedRelation: "v_combined_fibu_reconciliation"
+            referencedColumns: ["record_id"]
           },
           {
             foreignKeyName: "invoices_cancels_invoice_id_fkey"
@@ -2941,6 +2962,13 @@ export type Database = {
             foreignKeyName: "usage_charges_invoice_id_fkey"
             columns: ["invoice_id"]
             isOneToOne: false
+            referencedRelation: "v_combined_fibu_reconciliation"
+            referencedColumns: ["record_id"]
+          },
+          {
+            foreignKeyName: "usage_charges_invoice_id_fkey"
+            columns: ["invoice_id"]
+            isOneToOne: false
             referencedRelation: "v_invoice_fibu_reconciliation"
             referencedColumns: ["invoice_id"]
           },
@@ -3067,7 +3095,22 @@ export type Database = {
           source_tax: number | null
         }
         ComputedFields: never
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "invoices_contract_id_fkey"
+            columns: ["contract_id"]
+            isOneToOne: false
+            referencedRelation: "contracts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "invoices_contract_id_fkey"
+            columns: ["contract_id"]
+            isOneToOne: false
+            referencedRelation: "contracts_public_booking"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       v_customer_revenues_compat: {
         Row: {

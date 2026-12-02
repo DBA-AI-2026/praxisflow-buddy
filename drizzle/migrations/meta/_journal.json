@@ -218,6 +218,13 @@
       "when": 1796202043252,
       "tag": "0030_c3b_manual_invoice_rpc_and_completeness",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796203138122,
+      "tag": "0031_c4_fibu_immutability_reconciliation_settings",
+      "breakpoints": true
     }
   ]
 }
