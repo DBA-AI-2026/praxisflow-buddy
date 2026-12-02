@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/table";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
+import { CommissionAdSummarySection } from "@/components/accounting/CommissionAdSummarySection";
 import {
   Download,
   TrendingUp,
@@ -1505,6 +1506,7 @@ export default function Buchhaltung() {
 
         {/* ── Provisionen ── */}
         <TabsContent value="provisionen" className="mt-4">
+          <CommissionAdSummarySection isAdmin={isAdmin} isFibu={isFibu} />
           <div className="card-elevated overflow-hidden">
             <div className="flex items-center justify-between p-4 border-b border-border">
               <div>

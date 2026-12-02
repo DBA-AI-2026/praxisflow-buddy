@@ -368,6 +368,52 @@ export type Database = {
           },
         ]
       }
+      commission_report_log: {
+        Row: {
+          created_at: string
+          error_message: string | null
+          id: string
+          mode: string
+          period_month: string
+          reason: string | null
+          recipients: string[]
+          row_count: number
+          sent_at: string
+          status: string
+          total_amount: number
+          triggered_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          mode: string
+          period_month: string
+          reason?: string | null
+          recipients?: string[]
+          row_count?: number
+          sent_at?: string
+          status: string
+          total_amount?: number
+          triggered_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          mode?: string
+          period_month?: string
+          reason?: string | null
+          recipients?: string[]
+          row_count?: number
+          sent_at?: string
+          status?: string
+          total_amount?: number
+          triggered_by?: string | null
+        }
+        Relationships: []
+      }
       commission_role_defaults: {
         Row: {
           commission_type: string

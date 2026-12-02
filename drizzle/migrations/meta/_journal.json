@@ -225,6 +225,13 @@
       "when": 1796203138122,
       "tag": "0031_c4_fibu_immutability_reconciliation_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796205179196,
+      "tag": "0032_c5_commissions_backfill_and_report_log",
+      "breakpoints": true
     }
   ]
 }
