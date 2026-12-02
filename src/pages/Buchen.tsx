@@ -85,7 +85,6 @@ interface PackageContextRow {
   lead_created_at: string | null;
   lead_credentials_sent_at: string | null;
   qodia_invoice_count_total: number | null;
-  qodia_last_usage_at: string | null;
 }
 
 // SYNCHRONIZE: Testkontingent-Angebotstext für GOÄ. Dieselbe hartkodierte

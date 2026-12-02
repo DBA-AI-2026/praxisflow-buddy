@@ -246,6 +246,13 @@
       "when": 1796214505628,
       "tag": "0034_goae_package_phase2a_stamp_and_booking_context",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796215195203,
+      "tag": "0035_trim_get_public_contract_package_context_remove_last_usage",
+      "breakpoints": true
     }
   ]
 }

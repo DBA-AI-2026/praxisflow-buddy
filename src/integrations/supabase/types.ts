@@ -3488,7 +3488,6 @@ export type Database = {
           lead_credentials_sent_at: string
           package_tier: string
           qodia_invoice_count_total: number
-          qodia_last_usage_at: string
         }[]
       }
       get_salesforce_connection_status: {
