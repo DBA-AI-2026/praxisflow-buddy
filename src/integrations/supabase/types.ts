@@ -665,6 +665,12 @@ export type Database = {
           notes: string | null
           one_time_fee: number
           ort: string | null
+          overage_price_cap: number | null
+          package_effective_from: string | null
+          package_included_units: number | null
+          package_overage_unit_price: number | null
+          package_price_net: number | null
+          package_tier: string | null
           paper_contract_pdf_path: string | null
           parent_contract_id: string | null
           payment_interval: string
@@ -751,6 +757,12 @@ export type Database = {
           notes?: string | null
           one_time_fee?: number
           ort?: string | null
+          overage_price_cap?: number | null
+          package_effective_from?: string | null
+          package_included_units?: number | null
+          package_overage_unit_price?: number | null
+          package_price_net?: number | null
+          package_tier?: string | null
           paper_contract_pdf_path?: string | null
           parent_contract_id?: string | null
           payment_interval?: string
@@ -836,6 +848,12 @@ export type Database = {
           notes?: string | null
           one_time_fee?: number
           ort?: string | null
+          overage_price_cap?: number | null
+          package_effective_from?: string | null
+          package_included_units?: number | null
+          package_overage_unit_price?: number | null
+          package_price_net?: number | null
+          package_tier?: string | null
           paper_contract_pdf_path?: string | null
           parent_contract_id?: string | null
           payment_interval?: string
