@@ -1,3 +1,9 @@
+# Kündigungsmanagement Phase B — Schritt A (nur DB)
+
+- [x] Vier fehlende Felder und bestehende Qodia-Zeilen für I01130/I01216 prüfen; kein belegtes Karl-Abmeldedatum, freigegebener Ersatztermin 02.12.2026.
+- [x] 41 isolierte Migrationstests für Service-Role-Feldschutz, bisherige Vertriebsrechte, Statuswerte und exakt zwei manuelle Einträge; 16 Sweep-Regressionstests grün.
+- [x] Eine Migration angewendet; vier nullable Felder, Feldrechte und Trigger live geprüft. Sieben Policies und Verträge unverändert; Provider-Zahl 27, davon exakt zwei manuell und 25 mit NULL-Feldern. Bericht in docs/system/qodia-deactivation-schritt-a.md. Kein Function-/Sweep-Code, Anbieteraufruf oder Deploy.
+
 # Security phase 1
 
 - [x] A: Revoke direct usage RPC execution; verify privileges and trigger.

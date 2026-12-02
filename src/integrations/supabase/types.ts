@@ -534,6 +534,10 @@ export type Database = {
           plan_upgrade_status: string | null
           plan_upgraded_at: string | null
           provider: string
+          qodia_deactivated_at: string | null
+          qodia_deactivation_attempted_at: string | null
+          qodia_deactivation_error: string | null
+          qodia_deactivation_status: string | null
           registration_status: Database["public"]["Enums"]["provider_registration_status"]
           submitted_invoice_count_current_month: number
           submitted_invoice_count_total: number
@@ -560,6 +564,10 @@ export type Database = {
           plan_upgrade_status?: string | null
           plan_upgraded_at?: string | null
           provider: string
+          qodia_deactivated_at?: string | null
+          qodia_deactivation_attempted_at?: string | null
+          qodia_deactivation_error?: string | null
+          qodia_deactivation_status?: string | null
           registration_status?: Database["public"]["Enums"]["provider_registration_status"]
           submitted_invoice_count_current_month?: number
           submitted_invoice_count_total?: number
@@ -585,6 +593,10 @@ export type Database = {
           plan_upgrade_status?: string | null
           plan_upgraded_at?: string | null
           provider?: string
+          qodia_deactivated_at?: string | null
+          qodia_deactivation_attempted_at?: string | null
+          qodia_deactivation_error?: string | null
+          qodia_deactivation_status?: string | null
           registration_status?: Database["public"]["Enums"]["provider_registration_status"]
           submitted_invoice_count_current_month?: number
           submitted_invoice_count_total?: number

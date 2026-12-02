@@ -253,6 +253,13 @@
       "when": 1796215195203,
       "tag": "0035_trim_get_public_contract_package_context_remove_last_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796220564781,
+      "tag": "0036_qodia_deactivation_state",
+      "breakpoints": true
     }
   ]
 }
