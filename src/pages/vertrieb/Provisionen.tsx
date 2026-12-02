@@ -420,6 +420,7 @@ const Provisionen = () => {
 
   // Sales partner and Tippgeber see only own payouts
   const isOwnView = isSalesPartner || isTippgeber;
+  const canViewGoaeRules = !isFibu && (isAdmin || isTippgeber || isSalesLead || isRegionalLead || isUser);
 
   // Commission rates dialog state
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -461,6 +462,10 @@ const Provisionen = () => {
       return data as ProductCommission[];
     },
   });
+  const visibleCommissions = useMemo(
+    () => (isAdmin ? commissions : commissions.filter((c) => c.product_name.trim().toLowerCase() !== "hfx goä")),
+    [commissions, isAdmin]
+  );
 
   const { data: payouts = [], isLoading: payoutsLoading } = useQuery({
     queryKey: ["commission-payouts"],
@@ -1087,8 +1092,8 @@ const Provisionen = () => {
             <TabsTrigger value="payouts">Provisionsauszahlungen ({payouts.length})</TabsTrigger>
             {!isFibu && <TabsTrigger value="preview">Vorschau ({previewSignups.length})</TabsTrigger>}
             {!isFibu && <TabsTrigger value="bestandskunden">Bestandskunden ({forecastRows.length})</TabsTrigger>}
-            {!isOwnView && <TabsTrigger value="rates">Provisionssätze ({commissions.length})</TabsTrigger>}
-            {!isFibu && (isAdmin || isTippgeber) && <TabsTrigger value="goae">HFX GOÄ Regelwerk</TabsTrigger>}
+            {!isOwnView && <TabsTrigger value="rates">Provisionssätze ({visibleCommissions.length})</TabsTrigger>}
+            {canViewGoaeRules && <TabsTrigger value="goae">HFX GOÄ Regelwerk</TabsTrigger>}
             {!isFibu && (isAdmin || isTippgeber) && <TabsTrigger value="milestones">Tippgeber-Meilensteine ({milestones.filter((m: any) => m.milestone_reached && !m.payout_triggered).length})</TabsTrigger>}
           </TabsList>
 
@@ -1487,9 +1492,15 @@ const Provisionen = () => {
                 )}
               </CardHeader>
               <CardContent>
+                {!isAdmin && (
+                  <div className="mb-4 rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground flex items-center gap-2">
+                    <Info className="h-4 w-4 shrink-0 text-primary" />
+                    <span>HFX GOÄ: siehe Reiter HFX GOÄ Regelwerk</span>
+                  </div>
+                )}
                 {commissionsLoading ? (
                   <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
-                ) : commissions.length === 0 ? (
+                ) : visibleCommissions.length === 0 ? (
                   <p className="text-center py-8 text-muted-foreground">Keine Provisionssätze konfiguriert.</p>
                 ) : (
                   <Table>
@@ -1504,7 +1515,7 @@ const Provisionen = () => {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {commissions.map((c) => (
+                      {visibleCommissions.map((c) => (
                         <TableRow key={c.id}>
                           <TableCell className="font-medium">{c.product_name}</TableCell>
                           <TableCell>
@@ -1542,7 +1553,7 @@ const Provisionen = () => {
           </TabsContent>
 
           {/* ── HFX GOÄ Regelwerk Tab ── */}
-          {!isFibu && (isAdmin || isTippgeber) && (
+          {canViewGoaeRules && (
             <TabsContent value="goae" className="mt-4 space-y-4">
               <div className="rounded-lg border border-primary/20 bg-primary/5 p-4 flex items-start gap-3">
                 <Info className="h-5 w-5 text-primary mt-0.5 shrink-0" />

@@ -25,7 +25,12 @@ vi.mock("@tanstack/react-query", () => ({
     const key = options.queryKey[0];
     const event = { id: "event", status: "draft", export_status: "open", event_type: "invoice_created", occurred_at: "2026-12-01T08:00:00Z", amount_gross: 119 };
     const approved = { ...event, id: "approved", status: "approved" };
-    return { data: key === "fibu-events" ? [event, approved] : [], isLoading: false, refetch: vi.fn() };
+    const productCommissions = [
+      { id: "c-goae", product_name: "HFX GOÄ", commission_type: "festbetrag", commission_value: 100, description: null, is_active: true, created_at: "2026-01-01", updated_at: "2026-01-01" },
+      { id: "c-ebm", product_name: "HFX EBM", commission_type: "festbetrag", commission_value: 100, description: null, is_active: false, created_at: "2026-01-01", updated_at: "2026-01-01" },
+    ];
+    const data = key === "fibu-events" ? [event, approved] : key === "product-commissions" ? productCommissions : [];
+    return { data, isLoading: false, refetch: vi.fn() };
   },
   useMutation: (options: unknown) => ({ mutate: vi.fn(), isPending: false, options }),
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
@@ -149,6 +154,38 @@ describe("fibu permissions", () => {
       const options = mocks.query.mock.calls.map(([o]) => o).find((o) => o.queryKey[0] === key);
       expect(options?.enabled).toBe(false);
     }
+  });
+  it.each([
+    { label: "sales_lead", flags: { isSalesLead: true, isFibu: false } },
+    { label: "regional_lead", flags: { isRegionalLead: true, isFibu: false } },
+    { label: "user", flags: { isUser: true, isFibu: false } },
+    { label: "tippgeber", flags: { isTippgeber: true, isFibu: false } },
+    { label: "admin", flags: { isAdmin: true, isFibu: false } },
+  ])("shows HFX GOÄ Regelwerk tab for $label", ({ flags }) => {
+    Object.assign(mocks.role, flags);
+    open(<Provisionen />);
+    expect(screen.getByRole("tab", { name: "HFX GOÄ Regelwerk" })).toBeVisible();
+  });
+  it.each([
+    { label: "sales_lead", flags: { isSalesLead: true, isFibu: false } },
+    { label: "regional_lead", flags: { isRegionalLead: true, isFibu: false } },
+    { label: "user", flags: { isUser: true, isFibu: false } },
+    { label: "fibu", flags: { isFibu: true } },
+  ])("hides HFX GOÄ row in Provisionssätze and shows hint for $label", ({ flags }) => {
+    Object.assign(mocks.role, flags);
+    open(<Provisionen />);
+    tab(/Provisionssätze \(1\)/);
+    expect(screen.queryByText("HFX GOÄ")).toBeNull();
+    expect(screen.getByText("HFX EBM")).toBeVisible();
+    expect(screen.getByText("HFX GOÄ: siehe Reiter HFX GOÄ Regelwerk")).toBeVisible();
+  });
+  it("keeps HFX GOÄ row visible in Provisionssätze for admin without hint", () => {
+    Object.assign(mocks.role, { isAdmin: true, isFibu: false });
+    open(<Provisionen />);
+    tab(/Provisionssätze \(2\)/);
+    expect(screen.getByText("HFX GOÄ")).toBeVisible();
+    expect(screen.getByText("HFX EBM")).toBeVisible();
+    expect(screen.queryByText("HFX GOÄ: siehe Reiter HFX GOÄ Regelwerk")).toBeNull();
   });
 });
 
