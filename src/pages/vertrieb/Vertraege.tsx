@@ -49,7 +49,7 @@ import { logCustomerStatusChange } from "@/lib/customerEvents";
 import { sendStandortCredentials } from "@/lib/standortActions";
 import { DEFAULT_QODIA_UNIT_PRICE } from "@/lib/promoStatus";
 import { isGoaeProduct, isStandortHfx } from "@/lib/multiLocation";
-import { getCancellationPeriodForProducts } from "@/lib/contractLifecycle";
+import { getCancellationPeriodForProducts, isDerivedCancelled } from "@/lib/contractLifecycle";
 import { CreditCard } from "lucide-react"; // CreditCard used for payment section
 import foxLogoUrl from "@/assets/logo.png";
 import { useAuth } from "@/hooks/useAuth";
@@ -1773,7 +1773,11 @@ export default function Vertraege() {
         c.sales_partner_name?.toLowerCase().includes(q) ||
         c.email?.toLowerCase().includes(q) ||
         c.rechnungs_email?.toLowerCase().includes(q);
-      const matchesStatus = statusFilter ? c.status === statusFilter : true;
+      const matchesStatus = statusFilter
+        ? statusFilter === "gekuendigt"
+          ? isDerivedCancelled(c)
+          : c.status === statusFilter
+        : true;
       const matchesPreSystem = preSystemFilter
         ? c.status === "aktiv" && !c.stripe_customer_id
         : true;
@@ -2374,7 +2378,9 @@ export default function Vertraege() {
         {(["entwurf", "eingegangen", "gezeichnet", "aktiv", "gekuendigt", "beendet", "gesperrt"] as const).map((s) => {
           const cfg = statusConfig[s];
           const Icon = cfg.icon;
-          const count = contracts.filter((c: any) => c.status === s).length;
+          const count = contracts.filter((c: any) =>
+            s === "gekuendigt" ? isDerivedCancelled(c) : c.status === s
+          ).length;
           const isActive = statusFilter === s;
           return (
             <button

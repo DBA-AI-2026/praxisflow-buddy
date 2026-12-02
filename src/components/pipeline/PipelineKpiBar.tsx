@@ -5,7 +5,7 @@ import {
   Building2, Euro, XCircle,
 } from "lucide-react";
 import { differenceInDays } from "date-fns";
-import { isWaitingForMandate } from "@/lib/contractLifecycle";
+import { isDerivedCancelled, isWaitingForMandate } from "@/lib/contractLifecycle";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface KpiCardProps {
@@ -136,9 +136,11 @@ export function PipelineKpiBar({ tab, allLeads, allContracts, kundeLeads, active
       .reduce((sum: number, c: any) => sum + Number(c.monthly_price || 0), 0);
     const cutoff30 = new Date();
     cutoff30.setDate(cutoff30.getDate() - 30);
-    const cancelledLast30 = allContracts.filter((c: any) =>
-      c.status === "gekuendigt" && c.updated_at && new Date(c.updated_at) >= cutoff30
-    ).length;
+    const cancelledLast30 = allContracts.filter((c: any) => {
+      if (!isDerivedCancelled(c)) return false;
+      const refDate = c.cancellation_date ?? c.updated_at;
+      return !!refDate && new Date(refDate) >= cutoff30;
+    }).length;
 
     // Source analysis
     const getSource = (l: any): "homepage" | "manuell" | "reservierung" => {

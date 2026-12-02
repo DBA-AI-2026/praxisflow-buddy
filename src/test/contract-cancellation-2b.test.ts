@@ -1,12 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import React from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import {
   computeEffectiveEndDate,
   getContractCancellationDisplay,
   isDerivedCancelled,
 } from "@/lib/contractLifecycle";
 import { countDistinctCustomers } from "@/lib/multiLocation";
+import { PipelineKpiBar } from "@/components/pipeline/PipelineKpiBar";
 
 const mockUpdatePayloads: Record<string, unknown>[] = [];
 const mockEqCalls: Array<[string, unknown]> = [];
@@ -219,5 +222,94 @@ describe("Kündigungsmanagement 2b — Schreibpfad & Edit-Schutz", () => {
     );
     expect(src).toContain("delete (restRecord as any).cancellation_date;");
     expect(src).toContain("delete (restRecord as any).effective_end_date;");
+  });
+});
+
+describe("Kündigungsmanagement Phase A — Anzeige-Konsistenz (Vertraege & PipelineKpiBar)", () => {
+  it("PipelineKpiBar zählt aktive Verträge mit effective_end_date in 'Gekündigt (30 T.)' über cancellation_date ?? updated_at und schließt 'beendet' aus", () => {
+    const now = new Date();
+    const daysAgoIso = (days: number) => {
+      const d = new Date(now);
+      d.setDate(d.getDate() - days);
+      return d.toISOString().slice(0, 10);
+    };
+    const daysAheadIso = (days: number) => {
+      const d = new Date(now);
+      d.setDate(d.getDate() + days);
+      return d.toISOString().slice(0, 10);
+    };
+
+    const contracts = [
+      // 1) aktiv + effective_end_date in der Zukunft + cancellation_date vor 5 Tagen (updated_at alt) → ZÄHLT
+      {
+        id: "c-running-recent",
+        status: "aktiv",
+        cancellation_date: daysAgoIso(5),
+        effective_end_date: daysAheadIso(25),
+        updated_at: "2026-01-01T00:00:00Z",
+        monthly_price: 100,
+      },
+      // 2) aktiv + effective_end_date in der Zukunft + cancellation_date vor 45 Tagen → ZÄHLT NICHT (außerhalb 30 T.)
+      {
+        id: "c-running-old",
+        status: "aktiv",
+        cancellation_date: daysAgoIso(45),
+        effective_end_date: daysAheadIso(10),
+        updated_at: now.toISOString(),
+        monthly_price: 50,
+      },
+      // 3) beendet mit aktuellem Datum → ZÄHLT NICHT in Gekündigt
+      {
+        id: "c-beendet",
+        status: "beendet",
+        cancellation_date: daysAgoIso(2),
+        effective_end_date: daysAgoIso(1),
+        updated_at: now.toISOString(),
+        monthly_price: 0,
+      },
+      // 4) normaler aktiver Vertrag ohne Kündigung → ZÄHLT NICHT
+      {
+        id: "c-aktiv-normal",
+        status: "aktiv",
+        cancellation_date: null,
+        effective_end_date: null,
+        updated_at: now.toISOString(),
+        monthly_price: 200,
+      },
+      // 5) Altstatus gekuendigt ohne cancellation_date, updated_at vor 3 Tagen → Fallback updated_at, ZÄHLT
+      {
+        id: "c-legacy",
+        status: "gekuendigt",
+        cancellation_date: null,
+        effective_end_date: null,
+        updated_at: new Date(now.getTime() - 3 * 86400_000).toISOString(),
+        monthly_price: 0,
+      },
+    ];
+
+    render(
+      React.createElement(PipelineKpiBar, {
+        tab: "kunden",
+        allLeads: [],
+        allContracts: contracts,
+        kundeLeads: [],
+        activeCustomerCount: 3,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Kennzahlen/i }));
+    const labelEl = screen.getByText("Gekündigt (30 T.)");
+    const valueEl = labelEl.parentElement?.querySelector("p.text-lg");
+    expect(valueEl?.textContent).toBe("2");
+  });
+
+  it("Vertraege.tsx nutzt isDerivedCancelled für Kachel und Filter 'gekuendigt', während 'aktiv' unverändert bleibt", () => {
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), "src/pages/vertrieb/Vertraege.tsx"),
+      "utf8",
+    );
+    expect(src).toContain('statusFilter === "gekuendigt"');
+    expect(src).toContain('s === "gekuendigt" ? isDerivedCancelled(c) : c.status === s');
+    expect(src).toContain('import { getCancellationPeriodForProducts, isDerivedCancelled } from "@/lib/contractLifecycle";');
   });
 });
