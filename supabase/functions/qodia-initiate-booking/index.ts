@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { DEFAULT_QODIA_UNIT_PRICE } from "../_shared/promoStatus.ts";
+import { isPackageSelectableContract } from "../_shared/goaePackages.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -104,7 +105,7 @@ Deno.serve(async (req) => {
     // 6. Check for an existing open (eingegangen) contract to reuse
     const { data: openContract } = await adminClient
       .from("contracts")
-      .select("id")
+      .select("id, created_at, monthly_price, base_fee_waived, base_fee_waived_until")
       .eq("hfx_customer_number", hfx_customer_number)
       .eq("product_name", product_name)
       .eq("status", "eingegangen")
@@ -115,6 +116,24 @@ Deno.serve(async (req) => {
     if (openContract) {
       contractId = openContract.id;
       console.log(`[qodia-initiate-booking] Reusing existing contract ${contractId}`);
+      // Paketverträge (ab 2027-01-01 Europe/Berlin): monthly_price = 0 und kein 49-€-Waiver
+      // (Monatspreis entsteht ab Phase 3 ausschließlich über package_price_net).
+      if (isPackageSelectableContract(product_name, openContract.created_at)) {
+        const needsReset =
+          Number(openContract.monthly_price ?? 0) !== 0 ||
+          openContract.base_fee_waived === true ||
+          openContract.base_fee_waived_until != null;
+        if (needsReset) {
+          await adminClient
+            .from("contracts")
+            .update({
+              monthly_price: 0,
+              base_fee_waived: false,
+              base_fee_waived_until: null,
+            })
+            .eq("id", contractId);
+        }
+      }
     } else {
       // 7. Create a new contract from lead data
       // Look up the product price
@@ -135,6 +154,7 @@ Deno.serve(async (req) => {
       // Rollback: bei Regression diesen Block + Zeile im Insert entfernen — dann greift
       // wieder DB-Default 0 (Symptom: ungeklaert-Buchungen).
       const nowTs = new Date();
+      const isPostCutoffPackage = isPackageSelectableContract(product_name, nowTs);
       const hasActivePromo =
         product?.promo_price != null &&
         !!product?.promo_end_date &&
@@ -161,7 +181,12 @@ Deno.serve(async (req) => {
       // Rollback: bei Regression waiverFields wieder aus dem Insert entfernen,
       // dann werden Verträge ohne Waiver geminted (Vollpreis ab 1. Rechnung).
       const waiverFields: { base_fee_waived?: boolean; base_fee_waived_until?: string } =
-        product?.promo_base_fee_end_date
+        isPostCutoffPackage
+          ? {
+              base_fee_waived: false,
+              base_fee_waived_until: null,
+            }
+          : product?.promo_base_fee_end_date
           ? {
               base_fee_waived: true,
               base_fee_waived_until: product.promo_base_fee_end_date,
@@ -207,7 +232,7 @@ Deno.serve(async (req) => {
           praxis: lead.praxis_name,
           mp_nr: lead.mp_nummer || null,
           hfx_customer_number: lead.hfx_customer_number,
-          monthly_price: product?.monthly_price ?? 0,
+          monthly_price: isPostCutoffPackage ? 0 : (product?.monthly_price ?? 0),
           one_time_fee: product?.one_time_fee ?? 0,
           start_date: today,
           end_date: "2099-12-31",

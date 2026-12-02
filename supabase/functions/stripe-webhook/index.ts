@@ -4,6 +4,7 @@ import { isGoaeProduct, isStandortHfx } from "../_shared/multiLocation.ts";
 import { ensureCarrierCustomer } from "../_shared/ensureCarrierCustomer.ts";
 import { formatStripeMaskedIban } from "../_shared/formatStripeMaskedIban.ts";
 import { resolveCurrentAgbVersion } from "../_shared/agbResolver.ts";
+import { stampGrandfatheredGoaePackageIfEligible } from "../_shared/goaePackages.ts";
 
 const stripe = new Stripe(Deno.env.get("STRIPE_SECRET_KEY_V2") || "", {
   apiVersion: "2025-08-27.basil",
@@ -841,6 +842,10 @@ async function handleDemoBooking(
   // Auslösepunkt 2 von 5 (Demo-Buchung). Konto-Mail ist demo.email, dieselbe
   // Adresse, unter der das Qodia-Konto angelegt wurde.
   triggerQodiaPlanUpgrade(contract.id, "demo_booking");
+  await stampGrandfatheredGoaePackageIfEligible(supabase, contract.id, {
+    origin: "demo_booking",
+    logger: log,
+  });
 
   // Praxis-Eintrag (idempotent via name-Check)
   const { data: existingPraxis } = await supabase
@@ -982,6 +987,10 @@ async function handleContractActivation(
 
   // Auslösepunkt 3 von 5.
   triggerQodiaPlanUpgrade(contractId, "contract_activation");
+  await stampGrandfatheredGoaePackageIfEligible(supabase, contractId, {
+    origin: "contract_activation",
+    logger: log,
+  });
 
   // ── customer_events: spiegele Status-Wechsel (Business-Event, additiv) ──
   // Quelle ist immer "eingegangen" → "aktiv" über diesen Flow. Fire-and-forget.
@@ -1166,6 +1175,10 @@ async function handleSepaMandateSetup(
 
       // Auslösepunkt 4 von 5.
       triggerQodiaPlanUpgrade(contractId, "sepa_mandate_activation");
+      await stampGrandfatheredGoaePackageIfEligible(supabase, contractId, {
+        origin: "sepa_mandate_activation",
+        logger: log,
+      });
 
       // ── AGB-Zustimmung revisionssicher schreiben (Träger-only) ───────────────
       // Gate: carrierJustActivated ist exactly-once → keine Dublette bei Re-Delivery.
@@ -1399,6 +1412,10 @@ async function handleSepaMandateSetup(
               }
               // Auslösepunkt 5 von 5 (Standort aus dem Geschwister-Sweep).
               triggerQodiaPlanUpgrade(locId, "sibling_sweep");
+              await stampGrandfatheredGoaePackageIfEligible(supabase, locId, {
+                origin: "sibling_sweep",
+                logger: log,
+              });
             }
           }
         } else {

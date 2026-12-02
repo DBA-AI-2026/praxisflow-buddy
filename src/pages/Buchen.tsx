@@ -9,6 +9,15 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { supabase } from "@/integrations/supabase/client";
 import fuchsLogo from "@/assets/fuchs-bildmarke.png";
 import { ENTITY_TAGLINE } from "@/lib/entityCanon";
+import {
+  GOAE_PACKAGES,
+  GOAE_PACKAGE_LIST,
+  GOAE_PRODUCT_NAME,
+  isGoaePackageTier,
+  isPackageSelectableContract,
+  recommendGoaePackage,
+  type GoaePackageTier,
+} from "@/lib/goaePackages";
 
 const FACHRICHTUNGEN = [
   "Allgemeinmedizin",
@@ -69,11 +78,20 @@ interface ContractSummary {
   base_fee_waived_until: string | null;
 }
 
+interface PackageContextRow {
+  contract_id: string;
+  contract_created_at: string;
+  package_tier: string | null;
+  lead_created_at: string | null;
+  lead_credentials_sent_at: string | null;
+  qodia_invoice_count_total: number | null;
+  qodia_last_usage_at: string | null;
+}
+
 // SYNCHRONIZE: Testkontingent-Angebotstext für GOÄ. Dieselbe hartkodierte
 // 200 (Trial-Freikontingent) taucht in capture-lead und sync-lead-qodia auf;
 // bei Wechsel BEIDE Stellen anfassen. Reiner Angebotstext, kein Bezug zu
 // free_quota_grants (dort liegt der reale Saldo).
-const GOAE_PRODUCT_NAME = "HFX GOÄ - die KI für ihre Privatabrechnung";
 const GOAE_TRIAL_FREE_UNITS = 200;
 
 
@@ -199,6 +217,8 @@ export default function Buchen() {
   const [bsnr, setBsnr] = useState("");
   const [lanr, setLanr] = useState("");
   const [agbAccepted, setAgbAccepted] = useState(false);
+  const [packageContext, setPackageContext] = useState<PackageContextRow | null>(null);
+  const [selectedPackageTier, setSelectedPackageTier] = useState<GoaePackageTier>("basis");
 
   const isEBM = (contract?.product_name || productParam || "").includes("EBM");
 
@@ -232,16 +252,30 @@ export default function Buchen() {
       return;
     }
 
-    supabase
-      .rpc("get_public_contract_booking", { p_contract_id: contractId })
-      .maybeSingle()
-      .then(async ({ data, error: err }) => {
+    Promise.all([
+      supabase.rpc("get_public_contract_booking", { p_contract_id: contractId }).maybeSingle(),
+      supabase.rpc("get_public_contract_package_context", { p_contract_id: contractId }).maybeSingle(),
+    ]).then(async ([{ data, error: err }, { data: pkgCtx }]) => {
         if (err || !data) {
           setNotFound(true);
         } else {
           setContract(data as ContractSummary);
           if (data.fachrichtung) setFachrichtung(data.fachrichtung);
           if (data.rechtsform) setRechtsform(data.rechtsform);
+
+          const ctx = (pkgCtx as PackageContextRow | null) ?? null;
+          setPackageContext(ctx);
+          if (ctx && isPackageSelectableContract(data.product_name, ctx.contract_created_at)) {
+            if (isGoaePackageTier(ctx.package_tier)) {
+              setSelectedPackageTier(ctx.package_tier);
+            } else {
+              const rec = recommendGoaePackage({
+                invoiceCountTotal: ctx.qodia_invoice_count_total,
+                trialStartAt: ctx.lead_credentials_sent_at ?? ctx.lead_created_at,
+              });
+              setSelectedPackageTier(rec.tier);
+            }
+          }
 
           // Fetch product-specific AGB PDF (supports legacy product labels like "HFX.GOÄ")
           const { data: products } = await supabase
@@ -273,6 +307,16 @@ export default function Buchen() {
 
   const productName = contract?.product_name || productParam || "";
   const monthlyNet = contract?.monthly_price ?? 0;
+  const isPackageSelectionActive =
+    !isPreview &&
+    isPackageSelectableContract(contract?.product_name, packageContext?.contract_created_at);
+  const packageRecommendation = isPackageSelectionActive
+    ? recommendGoaePackage({
+        invoiceCountTotal: packageContext?.qodia_invoice_count_total,
+        trialStartAt: packageContext?.lead_credentials_sent_at ?? packageContext?.lead_created_at,
+      })
+    : null;
+  const activePackageSpec = isPackageSelectionActive ? GOAE_PACKAGES[selectedPackageTier] : null;
 
   const formatEuro = (value: number) =>
     value.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -288,6 +332,7 @@ export default function Buchen() {
     (fachrichtung &&
     rechtsform &&
     agbAccepted &&
+    (!isPackageSelectionActive || isGoaePackageTier(selectedPackageTier)) &&
     (!isEBM || (bsnr.trim() && lanr.trim())));
 
   async function handleSubmit(e: React.FormEvent) {
@@ -320,6 +365,7 @@ export default function Buchen() {
             agb_accepted: true,
             agb_version: "1.0",
             user_agent: navigator.userAgent,
+            ...(isPackageSelectionActive ? { package_tier: selectedPackageTier } : {}),
           }),
         }
       );
@@ -536,12 +582,29 @@ export default function Buchen() {
             <div className="border-t pt-2 flex justify-between">
               <span className="text-muted-foreground">Monatspreis</span>
               <span className="font-medium text-foreground">
-                {formatEuro(monthlyNet)} € zzgl. gesetzlicher MwSt.
+                {formatEuro(activePackageSpec ? activePackageSpec.priceNet : monthlyNet)} € zzgl. gesetzlicher MwSt.
               </span>
             </div>
+            {activePackageSpec && (
+              <>
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>Gewähltes Paket</span>
+                  <span className="font-medium text-foreground">HFX GOÄ {activePackageSpec.label}</span>
+                </div>
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>Inklusive pro Monat</span>
+                  <span>{activePackageSpec.includedUnits} geprüfte Rechnungen</span>
+                </div>
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>Jede weitere Rechnung</span>
+                  <span>{formatEuro(activePackageSpec.overageUnitPrice)} € zzgl. MwSt.</span>
+                </div>
+              </>
+            )}
             {(() => {
               // Waiver-Hinweis: nur wenn Vertrag explizit befreit ist UND das Enddatum
               // in der Zukunft liegt. Kein erfundener Fallback (analog Frist-Guard).
+              if (activePackageSpec) return null;
               if (contract?.base_fee_waived !== true) return null;
               const until = contract?.base_fee_waived_until;
               if (!until) return null;
@@ -557,6 +620,7 @@ export default function Buchen() {
             })()}
             {(() => {
               // Stückpreis: nur bei vorhandenem, positivem Wert.
+              if (activePackageSpec) return null;
               const unit = contract?.qodia_unit_price;
               if (unit == null || unit <= 0) return null;
               return (
@@ -594,6 +658,59 @@ export default function Buchen() {
 
         {/* Booking form */}
         <form autoComplete="off" onSubmit={handleSubmit} className="space-y-5">
+          {isPackageSelectionActive && (
+            <div className="bg-card border rounded-lg p-5 space-y-3">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-foreground">Wählen Sie Ihr HFX GOÄ Paket</p>
+                {packageRecommendation?.basedOnUsage && packageRecommendation.projectedMonthlyUnits != null && (
+                  <p className="text-xs text-muted-foreground">
+                    Vorauswahl auf Basis Ihres Testverbrauchs (hochgerechnet ca. {packageRecommendation.projectedMonthlyUnits} Rechnungen / 30 Tage).
+                  </p>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" role="radiogroup" aria-label="HFX GOÄ Paketauswahl">
+                {GOAE_PACKAGE_LIST.map((pkg) => {
+                  const isSelected = selectedPackageTier === pkg.tier;
+                  const isRecommended = packageRecommendation?.tier === pkg.tier;
+                  return (
+                    <button
+                      key={pkg.tier}
+                      type="button"
+                      role="radio"
+                      aria-checked={isSelected}
+                      onClick={() => setSelectedPackageTier(pkg.tier)}
+                      className={[
+                        "text-left rounded-lg border p-3.5 transition-colors space-y-1.5",
+                        isSelected
+                          ? "border-primary bg-primary/5 ring-1 ring-primary"
+                          : "border-border bg-background hover:border-primary/50",
+                      ].join(" ")}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm text-foreground">{pkg.label}</span>
+                        {isRecommended && (
+                          <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-primary/10 text-primary">
+                            Empfohlen
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-lg font-bold text-foreground">
+                        {formatEuro(pkg.priceNet)} €
+                        <span className="text-xs font-normal text-muted-foreground"> / Monat</span>
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {pkg.includedUnits} Rechnungen inkl.
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Danach {formatEuro(pkg.overageUnitPrice)} € / Rechnung
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="bg-card border rounded-lg p-5 space-y-4">
             <p className="text-sm font-semibold text-foreground">Bitte vervollständigen Sie Ihre Angaben</p>
 

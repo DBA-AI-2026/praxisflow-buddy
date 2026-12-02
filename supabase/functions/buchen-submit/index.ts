@@ -9,6 +9,11 @@
 // Vertragsstatus (Statuswechsel läuft weiter über den Mandat-/Webhook-Pfad).
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  buildNewPackageStamp,
+  isGoaePackageTier,
+  isPackageSelectableContract,
+} from "../_shared/goaePackages.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -46,6 +51,7 @@ Deno.serve(async (req) => {
       agb_accepted,
       agb_version,
       user_agent,
+      package_tier,
     } = body as {
       contract_id?: string;
       fachrichtung?: string;
@@ -55,9 +61,10 @@ Deno.serve(async (req) => {
       agb_accepted?: boolean;
       agb_version?: string;
       user_agent?: string | null;
+      package_tier?: string | null;
     };
 
-    log("payload", { contract_id, has_fach: !!fachrichtung, has_rf: !!rechtsform, agb_accepted });
+    log("payload", { contract_id, has_fach: !!fachrichtung, has_rf: !!rechtsform, agb_accepted, package_tier: package_tier ?? null });
 
     if (!contract_id || !fachrichtung || !rechtsform) {
       return new Response(
@@ -88,7 +95,30 @@ Deno.serve(async (req) => {
       );
     }
 
-    // 2) Formularfelder am Vertrag speichern
+    // 1b) Paketauswahl serverseitig gegen Katalog validieren (nur GOÄ ab 2027-01-01 Europe/Berlin)
+    const requiresPackage = isPackageSelectableContract(
+      (contract as any).product_name,
+      (contract as any).created_at,
+    );
+    let packageUpdateFields: Record<string, unknown> = {};
+    let validatedPackageTier: string | null = null;
+
+    if (requiresPackage) {
+      if (!isGoaePackageTier(package_tier)) {
+        log("invalid or missing package_tier for post-cutoff GOÄ contract", {
+          contract_id,
+          package_tier: package_tier ?? null,
+        });
+        return new Response(
+          JSON.stringify({ error: "Bitte wählen Sie ein gültiges HFX GOÄ Paket (basis, pro oder max)." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+      validatedPackageTier = package_tier;
+      packageUpdateFields = buildNewPackageStamp(package_tier);
+    }
+
+    // 2) Formularfelder (+ ggf. Paketstempel) am Vertrag speichern — VOR send-mandate-setup
     const { error: updErr } = await admin
       .from("contracts")
       .update({
@@ -96,6 +126,7 @@ Deno.serve(async (req) => {
         rechtsform,
         bsnr: bsnr || null,
         lanr: lanr || null,
+        ...packageUpdateFields,
       } as any)
       .eq("id", contract_id);
     if (updErr) {
@@ -177,6 +208,7 @@ Deno.serve(async (req) => {
           has_lanr: !!lanr,
           agb_accepted: true,
           agb_version: agb_version || "1.0",
+          package_tier: validatedPackageTier,
           source: "buchen_page",
         },
       });

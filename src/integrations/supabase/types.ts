@@ -3479,6 +3479,18 @@ export type Database = {
           status: string
         }[]
       }
+      get_public_contract_package_context: {
+        Args: { p_contract_id: string }
+        Returns: {
+          contract_created_at: string
+          contract_id: string
+          lead_created_at: string
+          lead_credentials_sent_at: string
+          package_tier: string
+          qodia_invoice_count_total: number
+          qodia_last_usage_at: string
+        }[]
+      }
       get_salesforce_connection_status: {
         Args: Record<PropertyKey, never>
         Returns: {

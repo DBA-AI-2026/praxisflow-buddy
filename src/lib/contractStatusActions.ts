@@ -17,6 +17,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
 import { logCustomerStatusChange } from "@/lib/customerEvents";
 import { isStandortHfx } from "@/lib/multiLocation";
+import { stampGrandfatheredGoaePackageIfEligible } from "@/lib/goaePackages";
 import type { ContractRow } from "@/hooks/useKundenDialogData";
 
 export interface ChangeContractStatusParams {
@@ -81,6 +82,12 @@ export async function changeContractStatus(
     } catch (e) {
       console.warn("[contractStatusActions] qodia-update-plan raised", String(e));
     }
+
+    // 2a-bis) Besitzstand-Paketstempel (Auslösepunkt 1 von 5) — Alt-GOÄ-Verträge
+    // (created_at < 2027-01-01 Europe/Berlin, package_tier IS NULL). Non-blocking.
+    await stampGrandfatheredGoaePackageIfEligible(supabase, contractId, {
+      origin: source,
+    });
   }
 
   // 2b) Multi-Standort Self-Heal auf customers (idempotent, NULL-only):
