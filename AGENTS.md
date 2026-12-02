@@ -12,3 +12,4 @@
 - Role-aware login targets and mandatory MFA classification use the shared roles utilities; MFA uses actual active roles so role preview cannot remove the requirement.
 - Admin role grants reuse existing user_roles rows by ID and log ROLE_GRANT; the roleless-user list derives only from role history, excluding never-authorized profiles.
 - Finance pages gate writes with actual isAdmin and disable queries for hidden incomplete sections; database and function authorization remain authoritative.
+- FiBu completeness checks share one read-only database RPC (`get_fibu_completeness_check`, restricted to admin, fibu and service_role) between the accounting UI and the monthly managed-cron check, which emails active admins only on non-zero deviations.

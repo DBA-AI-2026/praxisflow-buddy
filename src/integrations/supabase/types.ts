@@ -3289,6 +3289,10 @@ export type Database = {
         }
       }
       get_cron_secret: { Args: Record<PropertyKey, never>; Returns: string }
+      get_fibu_completeness_check: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       get_fk_unique_columns: {
         Args: { p_column: string; p_table: string }
         Returns: boolean

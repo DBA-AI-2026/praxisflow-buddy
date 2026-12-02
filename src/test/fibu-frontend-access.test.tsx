@@ -29,7 +29,23 @@ vi.mock("@tanstack/react-query", () => ({
       { id: "c-goae", product_name: "HFX GOÄ", commission_type: "festbetrag", commission_value: 100, description: null, is_active: true, created_at: "2026-01-01", updated_at: "2026-01-01" },
       { id: "c-ebm", product_name: "HFX EBM", commission_type: "festbetrag", commission_value: 100, description: null, is_active: false, created_at: "2026-01-01", updated_at: "2026-01-01" },
     ];
-    const data = key === "fibu-events" ? [event, approved] : key === "product-commissions" ? productCommissions : [];
+    const completeness = {
+      invoices_without_revenue_event: 0,
+      paid_invoices_without_payment_event: 0,
+      storno_without_original: 0,
+      missing_revenue_invoice_numbers: [],
+      missing_payment_invoice_numbers: [],
+      missing_original_storno_numbers: [],
+      checked_at: "2026-12-02T08:30:00Z",
+    };
+    const data =
+      key === "fibu-events"
+        ? [event, approved]
+        : key === "product-commissions"
+          ? productCommissions
+          : key === "fibu-completeness"
+            ? completeness
+            : [];
     return { data, isLoading: false, refetch: vi.fn() };
   },
   useMutation: (options: unknown) => ({ mutate: vi.fn(), isPending: false, options }),
@@ -115,6 +131,25 @@ describe("fibu permissions", () => {
     tab(/Geschäftsvorfälle/);
     expect(screen.getByRole("button", { name: "Freigeben" })).toBeVisible();
     expect(screen.getByRole("button", { name: /exportieren/ })).toBeVisible();
+    expect(screen.getByTestId("fibu-completeness-section")).toBeVisible();
+    expect(screen.getByText("Rechnungen ohne Erlös-Vorfall")).toBeVisible();
+    expect(screen.getByText("Bezahlte Rechnungen ohne Zahlungsvorfall")).toBeVisible();
+    expect(screen.getByText("Storno-Gegenbuchungen ohne Original")).toBeVisible();
+  });
+  it("shows completeness section for fibu and hides it (disabling query) for sales_lead", () => {
+    Object.assign(mocks.role, { isAdmin: false, isFibu: true, isSalesLead: false });
+    open(<Buchhaltung />);
+    tab(/Geschäftsvorfälle/);
+    expect(screen.getByTestId("fibu-completeness-section")).toBeVisible();
+    expect(mocks.query).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["fibu-completeness"], enabled: true }));
+
+    cleanup();
+    mocks.query.mockClear();
+    Object.assign(mocks.role, { isAdmin: false, isFibu: false, isSalesLead: true });
+    open(<Buchhaltung />);
+    tab(/Geschäftsvorfälle/);
+    expect(screen.queryByTestId("fibu-completeness-section")).toBeNull();
+    expect(mocks.query).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["fibu-completeness"], enabled: false }));
   });
   it("does not fetch Lexware settings for fibu", async () => {
     renderHook(() => useLexwareIntegration());

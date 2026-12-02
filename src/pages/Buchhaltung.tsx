@@ -563,6 +563,25 @@ export default function Buchhaltung() {
     enabled: tab === "vorfaelle" || tab === "zahlungen",
   });
 
+  const canViewCompleteness = isAdmin || isFibu;
+  const { data: fibuCompleteness, isLoading: completenessLoading } = useQuery({
+    queryKey: ["fibu-completeness"],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("get_fibu_completeness_check");
+      if (error) throw error;
+      return data as {
+        invoices_without_revenue_event: number;
+        paid_invoices_without_payment_event: number;
+        storno_without_original: number;
+        missing_revenue_invoice_numbers: string[];
+        missing_payment_invoice_numbers: string[];
+        missing_original_storno_numbers: string[];
+        checked_at: string;
+      };
+    },
+    enabled: tab === "vorfaelle" && canViewCompleteness,
+  });
+
   // FiBu export batches
   const { data: exportBatches = [], isLoading: batchLoading, refetch: refetchBatches } = useQuery({
     queryKey: ["fibu-export-batches"],
@@ -1513,6 +1532,82 @@ export default function Buchhaltung() {
 
         {/* ── Geschäftsvorfälle (FiBu events) ── */}
         <TabsContent value="vorfaelle" className="mt-4 space-y-4">
+          {canViewCompleteness && (
+            <div className="card-elevated p-4 space-y-3" data-testid="fibu-completeness-section">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-semibold text-foreground">Vollständigkeit</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Prüfung über alle Rechnungen und FiBu-Vorfälle (Soll jeweils 0).
+                  </p>
+                </div>
+                {fibuCompleteness && (
+                  <Badge
+                    variant="outline"
+                    className={
+                      fibuCompleteness.invoices_without_revenue_event === 0 &&
+                      fibuCompleteness.paid_invoices_without_payment_event === 0 &&
+                      fibuCompleteness.storno_without_original === 0
+                        ? "bg-green-500/10 text-green-600 border-green-500/20"
+                        : "bg-destructive/10 text-destructive border-destructive/20"
+                    }
+                  >
+                    {fibuCompleteness.invoices_without_revenue_event === 0 &&
+                    fibuCompleteness.paid_invoices_without_payment_event === 0 &&
+                    fibuCompleteness.storno_without_original === 0
+                      ? "Vollständig (Soll 0)"
+                      : "Abweichung vorhanden"}
+                  </Badge>
+                )}
+              </div>
+              {completenessLoading ? (
+                <div className="flex justify-center py-4"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {[
+                    {
+                      label: "Rechnungen ohne Erlös-Vorfall",
+                      count: fibuCompleteness?.invoices_without_revenue_event ?? 0,
+                      refs: fibuCompleteness?.missing_revenue_invoice_numbers ?? [],
+                    },
+                    {
+                      label: "Bezahlte Rechnungen ohne Zahlungsvorfall",
+                      count: fibuCompleteness?.paid_invoices_without_payment_event ?? 0,
+                      refs: fibuCompleteness?.missing_payment_invoice_numbers ?? [],
+                    },
+                    {
+                      label: "Storno-Gegenbuchungen ohne Original",
+                      count: fibuCompleteness?.storno_without_original ?? 0,
+                      refs: fibuCompleteness?.missing_original_storno_numbers ?? [],
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className={`rounded-lg border p-3 ${
+                        item.count === 0
+                          ? "border-border bg-muted/20"
+                          : "border-destructive/40 bg-destructive/5"
+                      }`}
+                    >
+                      <p className="text-xs text-muted-foreground">{item.label}</p>
+                      <div className="mt-1 flex items-baseline justify-between gap-2">
+                        <span className={`text-2xl font-bold ${item.count === 0 ? "text-foreground" : "text-destructive"}`}>
+                          {item.count}
+                        </span>
+                        <span className="text-xs text-muted-foreground">Soll: 0</span>
+                      </div>
+                      {item.count > 0 && item.refs.length > 0 && (
+                        <p className="mt-1.5 text-xs text-destructive truncate" title={item.refs.join(", ")}>
+                          {item.refs.slice(0, 5).join(", ")}
+                          {item.refs.length > 5 ? ` (+${item.refs.length - 5})` : ""}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <div className="card-elevated overflow-hidden">
             <div className="flex flex-wrap items-center gap-3 p-4 border-b border-border">
               <div>
