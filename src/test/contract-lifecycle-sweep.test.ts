@@ -1,33 +1,77 @@
-// Execute the actual handler and generated authentication helper offline.
+// Execute the actual sweep handler and generated authentication helper offline.
 // No deployed function, real contracts, mail, provider calls or credentials.
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
 import ts from "typescript";
+import {
+  createContractLifecycleSweepHandler,
+  ALERT_RECIPIENTS,
+  type CancelInvokeParams,
+  type CancelInvokeResult,
+} from "../../supabase/functions/contract-lifecycle-sweep/handler";
+import { hasDeactivationProblem, type ProviderStatusRow } from "../components/pipeline/QodiaStatusBadges";
 
 type Row = Record<string, any>;
 type Handler = (request: Request) => Promise<Response>;
 const SECRET = "offline-managed-cron-secret";
+const SERVICE_KEY = "offline-service-role-key";
 const ROOT = `${process.cwd()}/supabase/functions/`;
 const transpile = (path: string) => ts.transpileModule(
   readFileSync(path, "utf8").replace(/^import .*;?\s*$/gm, "").replace(/^export /gm, ""),
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
 
-function contract(id = "001", end: string | null = "2026-11-29", status = "aktiv"): Row {
+function contract(
+  id = "001",
+  end: string | null = "2026-11-29",
+  status = "aktiv",
+  product = "HFX GOÄ",
+): Row {
   return {
     id, status, effective_end_date: end, customer_id: "offline-customer",
-    product_name: "HFX GOÄ", praxis: "Offline-Praxis", customer_name: "Offline",
+    product_name: product, praxis: "Offline-Praxis", customer_name: "Offline",
     contract_number: `OFFLINE-${id}`, hfx_customer_number: `OFFLINE-${id}`,
   };
 }
 
-function fixture(rows: Row[] = [contract()], options: { secret?: string; race?: boolean } = {}) {
-  const tables: Record<string, Row[]> = { contracts: rows, fibu_events: [], customer_events: [] };
+interface FixtureOptions {
+  secret?: string;
+  race?: boolean;
+  providerRows?: Row[];
+  qodiaIds?: string[] | ((id: string) => boolean);
+  cancelImpl?: (params: CancelInvokeParams, tables: Record<string, Row[]>) => Promise<CancelInvokeResult>;
+  sendMailImpl?: (params: { to: string[]; subject: string; html: string }) => Promise<void>;
+  adminAuth?: boolean;
+}
+
+function fixture(rows: Row[] = [contract()], options: FixtureOptions = {}) {
+  const tables: Record<string, Row[]> = {
+    contracts: rows,
+    fibu_events: [],
+    customer_events: [],
+    contract_provider_status: options.providerRows ? [...options.providerRows] : [],
+  };
   const writes: { table: string; action: string; value: Row }[] = [];
+  const callOrder: string[] = [];
   let fail: string | undefined;
   let race = options.race ?? false;
-  const db = { from: (table: string) => {
+
+  const isQodiaContract = (id: string) => {
+    if (typeof options.qodiaIds === "function") return options.qodiaIds(id);
+    if (Array.isArray(options.qodiaIds)) return options.qodiaIds.includes(id);
+    const found = tables.contracts.find((c) => c.id === id);
+    return String(found?.product_name ?? "").toLowerCase().includes("goä");
+  };
+
+  const db = {
+    rpc: vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === "contract_uses_provider") {
+        return { data: args._provider === "qodia" ? isQodiaContract(String(args._contract_id)) : false, error: null };
+      }
+      throw new Error(`Unexpected rpc: ${name}`);
+    }),
+    from: (table: string) => {
     if (!tables[table]) throw new Error(`Unexpected table: ${table}`);
     const filters: ((row: Row) => boolean)[] = [];
     let action = "select", value: Row = {}, max = Infinity, sort = "";
@@ -38,6 +82,7 @@ function fixture(rows: Row[] = [contract()], options: { secret?: string; race?: 
     const q: any = {
       select: () => q,
       eq: (key: string, expected: unknown) => { filters.push(row => field(row, key) === expected); return q; },
+      in: (key: string, values: unknown[]) => { filters.push(row => values.includes(field(row, key))); return q; },
       is: (key: string, expected: unknown) => { filters.push(row => (field(row, key) ?? null) === expected); return q; },
       not: (key: string, operator: string, expected: unknown) => {
         expect(operator).toBe("is"); expect(expected).toBe(null);
@@ -49,6 +94,7 @@ function fixture(rows: Row[] = [contract()], options: { secret?: string; race?: 
       limit: (limit: number) => { max = limit; return q; },
       insert: (data: Row) => { action = "insert"; value = data; return q; },
       update: (data: Row) => { action = "update"; value = data; return q; },
+      upsert: (data: Row) => { action = "upsert"; value = data; return q; },
     };
     const run = async () => {
       if (fail === `${table}:${action}`) { fail = undefined; return { data: null, error: { code: "OFFLINE_FAILURE" } }; }
@@ -67,11 +113,22 @@ function fixture(rows: Row[] = [contract()], options: { secret?: string; race?: 
           }
         }
         writes.push({ table, action, value });
+        callOrder.push(`${table}:insert`);
         tables[table].push({ ...value, id: `${table}-${tables[table].length}`, correction_of_event_id: null });
+        return { data: null, error: null };
+      }
+      if (action === "upsert") {
+        writes.push({ table, action, value });
+        callOrder.push(`${table}:upsert`);
+        const exists = tables[table].some(
+          (row) => row.contract_id === value.contract_id && row.provider === value.provider,
+        );
+        if (!exists) tables[table].push({ ...value });
         return { data: null, error: null };
       }
       if (action === "update") {
         writes.push({ table, action, value });
+        callOrder.push(`${table}:update`);
         matches.forEach(row => Object.assign(row, value));
       }
       return { data: matches, error: null };
@@ -83,9 +140,7 @@ function fixture(rows: Row[] = [contract()], options: { secret?: string; race?: 
     };
     return q;
   } };
-  let handler: Handler | undefined;
   const Deno = {
-    serve: (fn: Handler) => { handler = fn; },
     env: { get: (key: string) => {
       if (key === "LOVABLE_CRON_SECRET") return options.secret ?? SECRET;
       if (key === "LOVABLE_CRON_SECRET_PREVIOUS") return undefined;
@@ -97,11 +152,44 @@ function fixture(rows: Row[] = [contract()], options: { secret?: string; race?: 
   )(Deno, createHash, timingSafeEqual);
   const createClient = vi.fn(() => db);
   const logs = { log: vi.fn(), error: vi.fn() };
-  new Function("Deno", "createClient", "corsHeaders", "authenticateCronRequest", "console",
-    transpile(`${ROOT}contract-lifecycle-sweep/index.ts`),
-  )(Deno, createClient, { "Access-Control-Allow-Origin": "*" }, authenticateCronRequest, logs);
-  if (!handler) throw new Error("Handler not registered");
-  return { handler, tables, writes, createClient, logs, failNext: (stage: string) => { fail = stage; } };
+  const invokeCancelSubscription = vi.fn(async (params: CancelInvokeParams): Promise<CancelInvokeResult> => {
+    callOrder.push(`qodia-cancel:${params.dryRun ? "dryRun" : "live"}:${params.contractId}`);
+    if (options.cancelImpl) return options.cancelImpl(params, tables);
+    if (params.dryRun) {
+      return {
+        ok: true, httpStatus: 200, status: "ready",
+        email: `${params.contractId}@praxis.de`, endDate: "2026-11-29",
+        detail: "Dry-Run: eindeutiger Kontotreffer", providerCalled: false, statusWrite: false,
+      };
+    }
+    const row = tables.contract_provider_status.find((r) => r.contract_id === params.contractId && r.provider === "qodia");
+    if (row) {
+      row.qodia_deactivation_status = "sent";
+      row.qodia_deactivation_error = null;
+      row.qodia_deactivated_at = new Date().toISOString();
+    }
+    return { ok: true, httpStatus: 200, status: "sent", mapping: "success", detail: "Qodia-Abmeldung bestätigt", statusWrite: true, providerCalled: true };
+  });
+  const sendAlertMail = vi.fn(async (params: { to: string[]; subject: string; html: string }) => {
+    if (options.sendMailImpl) return options.sendMailImpl(params);
+  });
+
+  const handler: Handler = createContractLifecycleSweepHandler({
+    corsHeaders: { "Access-Control-Allow-Origin": "*" },
+    authenticateCron: authenticateCronRequest,
+    isServiceRole: (req) => (req.headers.get("Authorization") ?? "") === `Bearer ${SERVICE_KEY}`,
+    requireAdmin: async () => options.adminAuth ? { userId: "admin-1" } : new Response("Forbidden", { status: 403 }),
+    createAdminClient: createClient,
+    invokeCancelSubscription,
+    sendAlertMail,
+    logger: logs,
+  });
+
+  return {
+    handler, tables, writes, callOrder, createClient, logs,
+    invokeCancelSubscription, sendAlertMail,
+    failNext: (stage: string) => { fail = stage; },
+  };
 }
 
 const request = (headers: Record<string, string> = { authorization: `Bearer ${SECRET}` }, body = "{}") =>
@@ -117,15 +205,15 @@ describe("UTC selection and approved side effects", () => {
     expect(result).toMatchObject({ today_utc: "2026-11-30", candidates: 1, ended: 1, failed: 0 });
     expect(f.tables.contracts.map(row => row.status)).toEqual(["beendet", "aktiv", "aktiv", "aktiv", "beendet"]);
   });
-  it("writes exact existing FiBu and customer fields, then only updates status", async () => {
-    clock(); const f = fixture(); await f.handler(request());
+  it("writes exact existing FiBu and customer fields, then only updates status (non-Qodia gate leaves provider table untouched)", async () => {
+    clock(); const f = fixture([contract("001", "2026-11-29", "aktiv", "HFX EBM")]); await f.handler(request());
     expect(f.writes.map(write => write.table)).toEqual(["fibu_events", "customer_events", "contracts"]);
     expect(f.writes[0]?.value).toEqual({
       event_type: "cancellation_created", source_module: "contracts", source_reference_id: "001", contract_id: "001",
-      customer_id: "offline-customer", product_name: "HFX GOÄ", amount_net: 0, tax_amount: 0, amount_gross: 0,
+      customer_id: "offline-customer", product_name: "HFX EBM", amount_net: 0, tax_amount: 0, amount_gross: 0,
       currency: "EUR", status: "draft", export_status: "open", occurred_at: "2026-11-30T23:30:00.000Z",
-      description: "Vertrag beendet – Offline-Praxis – HFX GOÄ (OFFLINE-001)", created_by: null,
-      metadata: { contract_id: "001", contract_number: "OFFLINE-001", product_name: "HFX GOÄ", hfx_customer_number: "OFFLINE-001", new_status: "beendet", changed_by: null },
+      description: "Vertrag beendet – Offline-Praxis – HFX EBM (OFFLINE-001)", created_by: null,
+      metadata: { contract_id: "001", contract_number: "OFFLINE-001", product_name: "HFX EBM", hfx_customer_number: "OFFLINE-001", new_status: "beendet", changed_by: null },
     });
     expect(f.writes[1]?.value).toEqual({
       event_type: "CONTRACT_STATUS_CHANGED", entity_type: "contract", entity_id: "001", contract_id: "001",
@@ -133,6 +221,8 @@ describe("UTC selection and approved side effects", () => {
       event_data: { old_status: "aktiv", new_status: "beendet", source: "contract_lifecycle_sweep" },
     });
     expect(f.writes[2]?.value).toEqual({ status: "beendet" });
+    expect(f.invokeCancelSubscription).not.toHaveBeenCalled();
+    expect(f.tables.contract_provider_status).toHaveLength(0);
     await f.handler(request());
     expect(f.writes).toHaveLength(3);
   });
@@ -203,5 +293,145 @@ describe("Managed cron authentication", () => {
     expect((await f.handler(new Request("http://offline.test", { method: "OPTIONS" }))).status).toBe(200);
     expect((await f.handler(new Request("http://offline.test"))).status).toBe(405);
     expect(f.createClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", () => {
+  it("calls qodia-cancel-subscription strictly after FiBu -> customer_events -> beendet and sends no alert on success", async () => {
+    clock();
+    const f = fixture([contract("q1")]);
+    const res = await f.handler(request());
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({ ended: 1, failed: 0, qodia: { attempted: 1, sent: 1, failed: 0, not_applicable: 0, alert_mail_sent: false } });
+    expect(f.callOrder).toEqual([
+      "fibu_events:insert",
+      "customer_events:insert",
+      "contracts:update",
+      "contract_provider_status:upsert",
+      "contract_provider_status:update",
+      "qodia-cancel:live:q1",
+    ]);
+    expect(f.invokeCancelSubscription).toHaveBeenCalledWith({ contractId: "q1", dryRun: false });
+    expect(f.sendAlertMail).not.toHaveBeenCalled();
+  });
+
+  it("never rolls back beendet when Qodia cancel fails, persists failed on transport error, and sends alert mail", async () => {
+    clock();
+    const f = fixture([contract("q-fail")], {
+      cancelImpl: async () => { throw new Error("Qodia Gateway 502"); },
+    });
+    const res = await f.handler(request());
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(f.tables.contracts[0]?.status).toBe("beendet");
+    expect(body.qodia).toMatchObject({ attempted: 1, sent: 0, failed: 1, alert_mail_sent: true });
+    expect(f.tables.contract_provider_status[0]).toMatchObject({
+      contract_id: "q-fail",
+      provider: "qodia",
+      qodia_deactivation_status: "failed",
+      qodia_deactivation_error: "Error: Qodia Gateway 502",
+    });
+    expect(f.sendAlertMail).toHaveBeenCalledTimes(1);
+    const mail = f.sendAlertMail.mock.calls[0]?.[0];
+    expect(mail?.to).toEqual([...ALERT_RECIPIENTS]);
+    expect(mail?.html).toContain("OFFLINE-q-fail");
+    expect(mail?.html).toContain("Qodia Gateway 502");
+  });
+
+  it("retries ended Qodia contracts in pending/failed without touching manual/sent/null or reopening contracts", async () => {
+    clock();
+    const f = fixture(
+      [
+        contract("r-pending", "2026-11-20", "beendet"),
+        contract("r-failed", "2026-11-21", "beendet"),
+        contract("r-manual", "2026-11-30", "beendet"),
+        contract("r-sent", "2026-11-22", "beendet"),
+        contract("r-legacy-null", null, "beendet"),
+        contract("r-active-failed", "2026-12-31", "aktiv"),
+      ],
+      {
+        providerRows: [
+          { contract_id: "r-pending", provider: "qodia", qodia_deactivation_status: "pending" },
+          { contract_id: "r-failed", provider: "qodia", qodia_deactivation_status: "failed", qodia_deactivation_error: "Timeout" },
+          { contract_id: "r-manual", provider: "qodia", qodia_deactivation_status: "manual" },
+          { contract_id: "r-sent", provider: "qodia", qodia_deactivation_status: "sent" },
+          { contract_id: "r-legacy-null", provider: "qodia", qodia_deactivation_status: null },
+          { contract_id: "r-active-failed", provider: "qodia", qodia_deactivation_status: "failed" },
+        ],
+      },
+    );
+    const body = await (await f.handler(request())).json();
+    expect(body).toMatchObject({ candidates: 0, ended: 0, qodia: { attempted: 0, retried: 2, sent: 2, failed: 0, alert_mail_sent: false } });
+    expect(f.invokeCancelSubscription.mock.calls.map((c) => c[0]?.contractId)).toEqual(["r-failed", "r-pending"]);
+    expect(f.tables.fibu_events).toHaveLength(0);
+    expect(f.tables.customer_events).toHaveLength(0);
+    expect(f.sendAlertMail).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a contract twice in the same sweep when Phase 1 already failed", async () => {
+    clock();
+    const f = fixture([contract("same-run")], {
+      cancelImpl: async ({ contractId }, tables) => {
+        const row = tables.contract_provider_status.find((r) => r.contract_id === contractId);
+        if (row) {
+          row.qodia_deactivation_status = "failed";
+          row.qodia_deactivation_error = "Lookup 0 Treffer";
+        }
+        return { ok: true, httpStatus: 200, status: "failed", detail: "Lookup 0 Treffer", statusWrite: true };
+      },
+    });
+    const body = await (await f.handler(request())).json();
+    expect(f.invokeCancelSubscription).toHaveBeenCalledTimes(1);
+    expect(body.qodia).toMatchObject({ attempted: 1, retried: 0, failed: 1, alert_mail_sent: true });
+  });
+
+  it("dryRun previews ending and retry Qodia contracts with resolved emails without writes, live calls or emails", async () => {
+    clock();
+    const f = fixture(
+      [
+        contract("due-qodia", "2026-11-29", "aktiv", "HFX GOÄ"),
+        contract("due-ebm", "2026-11-29", "aktiv", "HFX EBM"),
+        contract("retry-qodia", "2026-11-25", "beendet", "HFX GOÄ"),
+      ],
+      {
+        providerRows: [
+          { contract_id: "retry-qodia", provider: "qodia", qodia_deactivation_status: "failed", qodia_deactivation_error: "Timeout" },
+        ],
+        adminAuth: true,
+      },
+    );
+    const res = await f.handler(request({ authorization: "Bearer admin-jwt" }, JSON.stringify({ dryRun: true })));
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({
+      success: true,
+      dryRun: true,
+      providerCalled: false,
+      statusWrite: false,
+      alert_mail_sent: false,
+      summary: { total: 3, ending: 2, retry: 1, ready: 2, failed: 0, not_applicable: 1 },
+    });
+    expect(body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ contractId: "due-qodia", source: "ending", resolvedEmail: "due-qodia@praxis.de", previewStatus: "ready", mappingPreview: "would_cancel_subscription" }),
+      expect.objectContaining({ contractId: "due-ebm", source: "ending", resolvedEmail: null, previewStatus: "not_applicable", mappingPreview: "skip_not_applicable" }),
+      expect.objectContaining({ contractId: "retry-qodia", source: "retry", resolvedEmail: "retry-qodia@praxis.de", previewStatus: "ready", mappingPreview: "would_cancel_subscription" }),
+    ]));
+    expect(f.writes).toHaveLength(0);
+    expect(f.tables.contracts[0]?.status).toBe("aktiv");
+    expect(f.sendAlertMail).not.toHaveBeenCalled();
+    expect(f.invokeCancelSubscription).toHaveBeenCalledTimes(2);
+    expect(f.invokeCancelSubscription.mock.calls.every((c) => c[0]?.dryRun === true)).toBe(true);
+  });
+
+  it("hasDeactivationProblem flags only failed and pending rows for admin visibility", () => {
+    const base = { provider: "qodia" } as ProviderStatusRow;
+    expect(hasDeactivationProblem({ ...base, qodia_deactivation_status: "failed" })).toBe(true);
+    expect(hasDeactivationProblem({ ...base, qodia_deactivation_status: "pending" })).toBe(true);
+    expect(hasDeactivationProblem({ ...base, qodia_deactivation_status: "sent" })).toBe(false);
+    expect(hasDeactivationProblem({ ...base, qodia_deactivation_status: "manual" })).toBe(false);
+    expect(hasDeactivationProblem({ ...base, qodia_deactivation_status: "not_applicable" })).toBe(false);
+    expect(hasDeactivationProblem({ ...base, qodia_deactivation_status: null })).toBe(false);
+    expect(hasDeactivationProblem(null)).toBe(false);
   });
 });

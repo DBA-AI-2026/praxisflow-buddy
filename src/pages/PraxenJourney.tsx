@@ -36,6 +36,7 @@ import {
 import { PipelineKpiBar } from "@/components/pipeline/PipelineKpiBar";
 import {
   QodiaStatusCell, QodiaLeadStatusCell, QodiaUsageCell, QodiaLastActivityCell, QodiaWarningIcon,
+  hasDeactivationProblem,
   type ProviderStatusRow,
 } from "@/components/pipeline/QodiaStatusBadges";
 import {
@@ -1565,6 +1566,13 @@ function KundenTab({ search, highlightId, matchesTeamFilter }: { search: string;
     return { aktiv, gekuendigt };
   }, [statusCounts]);
 
+  const deactivationProblems = useMemo(() => {
+    if (!isAdmin) return [];
+    return (teamContracts as any[])
+      .map((c) => ({ contract: c, status: qodiaStatusMap[c.id] }))
+      .filter(({ status }) => hasDeactivationProblem(status));
+  }, [isAdmin, teamContracts, qodiaStatusMap]);
+
   return (
     <div>
       {/* Compact summary */}
@@ -1575,6 +1583,35 @@ function KundenTab({ search, highlightId, matchesTeamFilter }: { search: string;
           {kundenSummary.gekuendigt > 0 && (
             <span className="text-xs font-medium text-orange-600 dark:text-orange-400">{kundenSummary.gekuendigt} gekündigt</span>
           )}
+        </div>
+      )}
+
+      {/* Admin-Hinweis: offene oder fehlgeschlagene Qodia-Abmeldungen */}
+      {isAdmin && deactivationProblems.length > 0 && (
+        <div className="px-4 py-3 bg-destructive/5 border-b border-destructive/30 space-y-1.5">
+          <p className="text-xs font-semibold text-destructive">
+            {deactivationProblems.length} offene/fehlgeschlagene Qodia-Abmeldung(en)
+          </p>
+          <ul className="space-y-1">
+            {deactivationProblems.map(({ contract, status }) => (
+              <li key={contract.id} className="text-xs flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedContractId(contract.id)}
+                  className="font-mono font-medium text-destructive underline hover:no-underline"
+                >
+                  {contract.hfx_customer_number || contract.id}
+                </button>
+                <span className="text-foreground">{contract.praxis || contract.customer_name || "–"}</span>
+                <span className="text-muted-foreground">
+                  ({status?.qodia_deactivation_status === "failed" ? "fehlgeschlagen" : "offen"})
+                </span>
+                {status?.qodia_deactivation_error && (
+                  <span className="text-destructive break-all">— {status.qodia_deactivation_error}</span>
+                )}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -1726,6 +1763,7 @@ function KundenTab({ search, highlightId, matchesTeamFilter }: { search: string;
                     <OnboardingCell
                       products={onboardingProducts}
                       showMarkReady={isAdmin || isSalesLead || isRegionalLead || isSalesPartner || isUser}
+                      showDeactivationAlerts={isAdmin}
                       customerLabel={praxisLabel}
                       onMarkReady={() => qc.invalidateQueries({ queryKey: ["provider-status-map"] })}
                     />

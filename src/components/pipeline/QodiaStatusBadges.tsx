@@ -30,6 +30,11 @@ export interface ProviderStatusRow {
   plan_upgrade_error?: string | null;
   plan_upgraded_at?: string | null;
   plan_upgrade_attempted_at?: string | null;
+  /** Qodia-Abmeldung nach Vertragsende (Phase B, Migration 0036). */
+  qodia_deactivation_status?: "pending" | "sent" | "failed" | "manual" | "not_applicable" | null;
+  qodia_deactivation_attempted_at?: string | null;
+  qodia_deactivated_at?: string | null;
+  qodia_deactivation_error?: string | null;
 }
 
 const planCfg = {
@@ -61,6 +66,63 @@ export function QodiaPlanPill({ row }: { row?: ProviderStatusRow | null }) {
       cls={cfg.cls}
       title={row?.plan_upgrade_error || "Plan-Upgrade ohne bestätigten Erfolg"}
     />
+  );
+}
+
+const deactivationCfg = {
+  pending: { label: "Abmeldung offen", cls: "bg-warning/15 text-warning" },
+  failed: { label: "Abmeldung fehlgeschlagen", cls: "bg-destructive/10 text-destructive" },
+  sent: { label: "Abgemeldet", cls: "bg-success/10 text-success" },
+  manual: { label: "Manuell abgemeldet", cls: "bg-muted text-muted-foreground" },
+  not_applicable: { label: "Nicht zutreffend", cls: "bg-muted text-muted-foreground" },
+} as const;
+
+/** Offene oder fehlgeschlagene Qodia-Abmeldungen sind für Admins anzeigepflichtig. */
+export function hasDeactivationProblem(row?: ProviderStatusRow | null): boolean {
+  return row?.qodia_deactivation_status === "failed" || row?.qodia_deactivation_status === "pending";
+}
+
+/** Admin-Pill für offene/fehlgeschlagene Qodia-Abmeldungen. */
+export function QodiaDeactivationPill({ row }: { row?: ProviderStatusRow | null }) {
+  if (!hasDeactivationProblem(row) || !row?.qodia_deactivation_status) return null;
+  const st = row.qodia_deactivation_status;
+  const cfg = deactivationCfg[st];
+  const attempted = row.qodia_deactivation_attempted_at
+    ? ` (Versuch: ${format(new Date(row.qodia_deactivation_attempted_at), "dd.MM.yy HH:mm", { locale: de })})`
+    : "";
+  const detail = row.qodia_deactivation_error
+    ? `${row.qodia_deactivation_error}${attempted}`
+    : `${cfg.label}${attempted}`;
+  return <Pill label={cfg.label} cls={cfg.cls} title={detail} />;
+}
+
+/** Admin-Detailblock für offene/fehlgeschlagene Qodia-Abmeldungen im Vertragsdialog. */
+export function QodiaDeactivationDetailBlock({ row }: { row?: ProviderStatusRow | null }) {
+  if (!hasDeactivationProblem(row) || !row?.qodia_deactivation_status) return null;
+  const isFailed = row.qodia_deactivation_status === "failed";
+  const fmt = (v: string | null | undefined) =>
+    v ? format(new Date(v), "dd.MM.yyyy HH:mm", { locale: de }) : "–";
+  return (
+    <div className={`rounded-md border p-4 space-y-3 ${isFailed ? "border-destructive/40 bg-destructive/5" : "border-warning/40 bg-warning/5"}`}>
+      <div className="flex items-center justify-between gap-3">
+        <h3 className={`text-sm font-semibold ${isFailed ? "text-destructive" : "text-warning"}`}>
+          {isFailed ? "Qodia-Abmeldung fehlgeschlagen" : "Qodia-Abmeldung offen"}
+        </h3>
+        <QodiaDeactivationPill row={row} />
+      </div>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
+        <dt className="text-muted-foreground">Status</dt>
+        <dd className="text-foreground">{deactivationCfg[row.qodia_deactivation_status].label}</dd>
+        <dt className="text-muted-foreground">Letzter Versuch</dt>
+        <dd className="text-foreground">{fmt(row.qodia_deactivation_attempted_at)}</dd>
+        {row.qodia_deactivation_error && (
+          <>
+            <dt className="text-destructive">Letzter Fehler</dt>
+            <dd className="text-destructive break-all">{row.qodia_deactivation_error}</dd>
+          </>
+        )}
+      </dl>
+    </div>
   );
 }
 
@@ -351,6 +413,23 @@ export function QodiaDetailBlock({ row, planProblemsOnly = false }: { row?: Prov
           <>
             <dt className="text-destructive">Plan-Fehlermeldung</dt>
             <dd className="text-destructive break-all">{row.plan_upgrade_error}</dd>
+          </>
+        )}
+
+        {row.qodia_deactivation_status && (
+          <>
+            <dt className="text-muted-foreground">Qodia-Abmeldung</dt>
+            <dd className={row.qodia_deactivation_status === "failed" ? "text-destructive" : "text-foreground"}>
+              {deactivationCfg[row.qodia_deactivation_status].label}
+              {row.qodia_deactivated_at ? ` (${fmt(row.qodia_deactivated_at)})` : row.qodia_deactivation_attempted_at ? ` (Versuch: ${fmt(row.qodia_deactivation_attempted_at)})` : ""}
+            </dd>
+          </>
+        )}
+
+        {row.qodia_deactivation_error && (
+          <>
+            <dt className="text-destructive">Abmelde-Fehler</dt>
+            <dd className="text-destructive break-all">{row.qodia_deactivation_error}</dd>
           </>
         )}
 

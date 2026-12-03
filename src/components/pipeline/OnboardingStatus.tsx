@@ -20,7 +20,7 @@ import {
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabaseClient";
 import type { ProviderStatusRow } from "@/components/pipeline/QodiaStatusBadges";
-import { QodiaPlanPill } from "@/components/pipeline/QodiaStatusBadges";
+import { QodiaPlanPill, QodiaDeactivationPill } from "@/components/pipeline/QodiaStatusBadges";
 import type { ActivityThresholds } from "@/hooks/useAppSettings";
 
 export type OnboardingStage = "offen" | "in_einrichtung" | "einsatzbereit" | "fehler";
@@ -214,12 +214,14 @@ export function OnboardingCell({
   products,
   manualSetByName,
   showMarkReady = false,
+  showDeactivationAlerts = false,
   customerLabel,
   onMarkReady,
 }: {
   products: ProductOnboardingInput[];
   manualSetByName?: string | null;
   showMarkReady?: boolean;
+  showDeactivationAlerts?: boolean;
   customerLabel?: string;
   onMarkReady?: () => void;
 }) {
@@ -242,8 +244,9 @@ export function OnboardingCell({
             onMarkReady={onMarkReady}
           />
           {p.provider === "qodia" && (
-            <div className="pl-8">
+            <div className="pl-8 flex flex-wrap gap-1">
               <QodiaPlanPill row={p.status} />
+              {showDeactivationAlerts && <QodiaDeactivationPill row={p.status} />}
             </div>
           )}
         </div>

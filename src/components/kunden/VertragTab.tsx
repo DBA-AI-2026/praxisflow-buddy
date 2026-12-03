@@ -109,7 +109,12 @@ import {
   createContractCase,
   CASE_TYPE_LABELS,
 } from "@/lib/contractCaseActions";
-import { QodiaDetailBlock, hasPlanUpgradeProblem } from "@/components/pipeline/QodiaStatusBadges";
+import {
+  QodiaDetailBlock,
+  QodiaDeactivationDetailBlock,
+  hasPlanUpgradeProblem,
+  hasDeactivationProblem,
+} from "@/components/pipeline/QodiaStatusBadges";
 import { FreiKontingentCard } from "@/components/kunden/FreiKontingentCard";
 import { ContractCancellationDialog } from "@/components/kunden/ContractCancellationDialog";
 import {
@@ -652,6 +657,7 @@ function ContractCard({
   const navigate = useNavigate();
   const { toast } = useToast();
   const { user } = useAuth();
+  const { isAdmin } = useUserRole();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<"preview" | "download" | "storage" | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
@@ -799,6 +805,10 @@ function ContractCard({
 
       {hasPlanUpgradeProblem(qodiaStatus) && (
         <QodiaDetailBlock row={qodiaStatus} planProblemsOnly />
+      )}
+
+      {isAdmin && hasDeactivationProblem(qodiaStatus) && (
+        <QodiaDeactivationDetailBlock row={qodiaStatus} />
       )}
 
       {/* Auftrag #21 P2 — admin-only, HFX des Vertrags (keine Träger-Umleitung). */}
