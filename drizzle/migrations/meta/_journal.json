@@ -260,6 +260,13 @@
       "when": 1796220564781,
       "tag": "0036_qodia_deactivation_state",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796298507547,
+      "tag": "0037_umsatz_live_readonly_rpcs",
+      "breakpoints": true
     }
   ]
 }

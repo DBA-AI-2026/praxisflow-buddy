@@ -3510,6 +3510,69 @@ export type Database = {
           last_sync_at: string
         }[]
       }
+      get_umsatz_rechnungen: {
+        Args: {
+          p_customer?: string
+          p_from: string
+          p_product?: string
+          p_sales_partner_id?: string
+          p_to: string
+        }
+        Returns: {
+          ad_name: string
+          bezahlt_am: string
+          brutto: number
+          datum: string
+          erstattet_am: string
+          grundgebuehr_netto: number
+          invoice_id: string
+          kunde: string
+          kundennr: string
+          netto: number
+          nutzung_netto: number
+          produkt: string
+          provision_angelegt: number
+          rechnungsnr: string
+          sales_partner_id: string
+          status: string
+          typ: string
+        }[]
+      }
+      get_umsatz_uebersicht: {
+        Args: {
+          p_customer?: string
+          p_from: string
+          p_product?: string
+          p_sales_partner_ids?: string[]
+          p_to: string
+        }
+        Returns: {
+          ad_name: string
+          anz_rechnungen: number
+          davon_grundgebuehr_netto: number
+          davon_nutzung_netto: number
+          davon_sonstige_netto: number
+          erstattet_brutto: number
+          monat: string
+          offen_brutto: number
+          prov_angelegt: number
+          prov_ausgezahlt: number
+          prov_ausstehend: number
+          prov_freigegeben: number
+          provisionsquote: number
+          regional_lead_id: string
+          regional_lead_name: string
+          rolle: string
+          sales_partner_id: string
+          storno_netto: number
+          umsatz_brutto: number
+          umsatz_netto: number
+          vereinnahmt_brutto: number
+          vertraege_aktiv: number
+          vertraege_gekuendigt: number
+          vertraege_neu: number
+        }[]
+      }
       has_role: {
         Args: {
           _role: Database["public"]["Enums"]["app_role"]

@@ -84,3 +84,10 @@
 - Vorgabe für Phase 2: `/export` nicht für `fibu` freigeben; Attrappe (Downloadmeldung ohne Datei) nur benennen, nicht anfassen.
 - Vorgabe für Phase 2: In Buchhaltung die drei direkten CSV-Exporte Erlöse, Provisionen und Kosten für `fibu` sichtbar lassen.
 - Vorgabe für Phase 2: Schreibenden FiBu-Stapelexport (Exportnummer und Status „exportiert“) für `fibu` vorerst ausblenden; spätere Freigabe als eigener Auftrag.
+
+# Auftrag D — Schritt 1 (nur Migration)
+
+- [x] Zwei lesende Umsatz-RPCs mit Berliner Grenzen und engeren Rollenrechten ergänzen (0037).
+- [x] 41 isolierte Regel-/Berechtigungstests und Live-Summen des Admin-Abfragekerns dokumentieren; Sollwerte und Teilsummen stimmen.
+- [ ] Echte angemeldete Admin-RPC-Gegenprobe: wartet auf Zustimmung zum temporären Testkonto oder Auftraggeber-Test; Diagnosekonto hat bewusst kein EXECUTE.
+- [x] Publish angefordert und Code-Sicherung vorbereitet; STOPP vor Schritt 2.
