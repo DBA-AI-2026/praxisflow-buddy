@@ -5,7 +5,7 @@ import ts from "typescript";
 import { z } from "zod";
 
 type Handler = (request: Request) => Promise<Response>;
-type Row = { id: string; hfx_customer_number: string | null; effective_end_date: string | null };
+type Row = { id: string; hfx_customer_number: string | null; effective_end_date: string | null; status?: string };
 type ProviderReply = { status?: number; body?: unknown; throw?: Error };
 
 const CONTRACT_ID = "bb838227-d725-41f0-80f0-9386a28e4c2a";
@@ -21,7 +21,8 @@ function usersPage(users: unknown[] = [{ name: HFX, email: PROVIDER_EMAIL }], pa
 
 function fixture(options: {
   contract?: Row | null;
-  qodia?: boolean;
+  contracts?: Row[];
+  qodia?: boolean | Record<string, boolean>;
   apiKey?: string;
   users?: Array<ProviderReply | Error>;
   cancel?: ProviderReply | Error;
@@ -31,18 +32,35 @@ function fixture(options: {
   const contract = options.contract === undefined
     ? { id: CONTRACT_ID, hfx_customer_number: HFX, effective_end_date: END_DATE }
     : options.contract;
+  const contractRows = options.contracts ?? (contract ? [contract] : []);
   const writes: Record<string, unknown>[] = [];
   const upserts: Record<string, unknown>[] = [];
-  const rpc = vi.fn(async () => ({ data: options.qodia ?? true, error: null }));
+  const rpc = vi.fn(async (_name: string, args: { _contract_id: string }) => ({
+    data: typeof options.qodia === "object" ? options.qodia[args._contract_id] ?? true : options.qodia ?? true,
+    error: null,
+  }));
   const selectedContractFields: string[] = [];
   const db = {
     rpc,
     from(table: string) {
       if (table === "contracts") {
+        let id: string | undefined;
+        let status: string | undefined;
         const q: any = {
           select: (fields: string) => { selectedContractFields.push(fields); return q; },
-          eq: () => q,
-          maybeSingle: async () => ({ data: contract, error: null }),
+          eq: (key: string, value: string) => {
+            if (key === "id") id = value;
+            if (key === "status") status = value;
+            return q;
+          },
+          order: () => q,
+          maybeSingle: async () => ({ data: contractRows.find(row => row.id === id) ?? null, error: null }),
+          then: (resolve: (value: unknown) => unknown) => Promise.resolve({
+            data: contractRows
+              .filter(row => !status || (row.status ?? "aktiv") === status)
+              .sort((a, b) => String(a.hfx_customer_number).localeCompare(String(b.hfx_customer_number))),
+            error: null,
+          }).then(resolve),
         };
         return q;
       }
@@ -179,6 +197,15 @@ describe("provider gate and exact account resolution", () => {
     expect(f.writes).toHaveLength(0);
     expect(f.upserts).toHaveLength(0);
   });
+  it("single dryRun fills a missing end date with the neutral placeholder", async () => {
+    const f = fixture({ contract: { id: CONTRACT_ID, hfx_customer_number: HFX, effective_end_date: null } });
+    const body = await (await f.run({ contractId: CONTRACT_ID, dryRun: true })).json();
+    expect(body).toMatchObject({
+      success: true, status: "ready", endDate: "2026-12-31", endDatePlaceholder: true,
+      providerCalled: false, statusWrite: false,
+    });
+    expect(f.writes).toHaveLength(0);
+  });
   it("matches a complete location number exactly and never its main number", async () => {
     const location = { id: CONTRACT_ID, hfx_customer_number: `${HFX}-02`, effective_end_date: END_DATE };
     const f = fixture({ contract: location, users: [usersPage([
@@ -236,6 +263,69 @@ describe("provider gate and exact account resolution", () => {
     const f = fixture({ apiKey: "" });
     expect((await f.run()).status).toBe(500);
     expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.writes).toHaveLength(0);
+    expect(f.upserts).toHaveLength(0);
+  });
+});
+
+describe("batch dryRun over active Qodia contracts", () => {
+  const ids = [
+    "00000000-0000-0000-0000-000000000001",
+    "00000000-0000-0000-0000-000000000002",
+    "00000000-0000-0000-0000-000000000003",
+    "00000000-0000-0000-0000-000000000004",
+    "00000000-0000-0000-0000-000000000005",
+    "00000000-0000-0000-0000-000000000006",
+  ];
+  const batchContracts: Row[] = [
+    { id: ids[0]!, hfx_customer_number: "HFX-A", effective_end_date: null },
+    { id: ids[1]!, hfx_customer_number: "HFX-B", effective_end_date: END_DATE },
+    { id: ids[2]!, hfx_customer_number: "HFX-C", effective_end_date: null },
+    { id: ids[3]!, hfx_customer_number: "HFX-D", effective_end_date: null },
+    { id: ids[4]!, hfx_customer_number: "HFX-INACTIVE", effective_end_date: null, status: "beendet" },
+    { id: ids[5]!, hfx_customer_number: "HFX-NON-QODIA", effective_end_date: null },
+  ];
+
+  it("reports exact resolution per contract with one lookup, placeholder dates and no calls or writes", async () => {
+    const f = fixture({
+      contracts: batchContracts,
+      qodia: { [ids[5]!]: false },
+      users: [usersPage([
+        { name: "HFX-A", email: "a@example.test" },
+        { name: "HFX-B", email: "b@example.test" },
+        { name: "HFX-C", email: "c1@example.test" },
+        { name: "HFX-C", email: "c2@example.test" },
+        { name: "HFX-INACTIVE", email: "inactive@example.test" },
+        { name: "HFX-NON-QODIA", email: "other@example.test" },
+      ], 1, 1, 6)],
+    });
+    const body = await (await f.run({ dryRun: true })).json();
+    expect(body).toMatchObject({
+      success: true, status: "completed", batch: true, dryRun: true,
+      providerCalled: false, statusWrite: false, dryRunEndDatePlaceholder: "2026-12-31",
+      lookup: { complete: true, pages: 1, total: 6 },
+      summary: { contracts: 4, resolved: 2, failed: 2 },
+    });
+    expect(body.contracts).toHaveLength(4);
+    expect(body.contracts[0]).toMatchObject({ hfxCustomerNumber: "HFX-A", status: "ready", email: "a@example.test", endDate: "2026-12-31", endDatePlaceholder: true, matches: 1 });
+    expect(body.contracts[1]).toMatchObject({ hfxCustomerNumber: "HFX-B", status: "ready", email: "b@example.test", endDate: END_DATE, endDatePlaceholder: false, matches: 1 });
+    expect(body.contracts[2]).toMatchObject({ hfxCustomerNumber: "HFX-C", status: "failed", matches: 2 });
+    expect(body.contracts[3]).toMatchObject({ hfxCustomerNumber: "HFX-D", status: "failed", matches: 0 });
+    expect(f.fetchMock).toHaveBeenCalledTimes(1);
+    expect(f.fetchMock.mock.calls.some(call => call[0] === CANCEL_URL)).toBe(false);
+    expect(f.writes).toHaveLength(0);
+    expect(f.upserts).toHaveLength(0);
+  });
+
+  it("marks every selected contract failed when the shared pagination is incomplete", async () => {
+    const f = fixture({
+      contracts: batchContracts.slice(0, 2),
+      users: [usersPage([{ name: "HFX-A", email: "a@example.test" }], 1, 2, 2), new Error("offline batch page aborted")],
+    });
+    const body = await (await f.run({ dryRun: true })).json();
+    expect(body).toMatchObject({ success: false, status: "failed", lookup: { complete: false }, summary: { contracts: 2, resolved: 0, failed: 2 } });
+    expect(body.contracts.every((row: Record<string, unknown>) => row.status === "failed")).toBe(true);
+    expect(f.fetchMock.mock.calls.some(call => call[0] === CANCEL_URL)).toBe(false);
     expect(f.writes).toHaveLength(0);
     expect(f.upserts).toHaveLength(0);
   });

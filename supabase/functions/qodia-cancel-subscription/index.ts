@@ -7,7 +7,8 @@
  * contracts.email wird weder gelesen noch als Fallback verwendet.
  *
  * POST { contractId }                 — Anbieteraufruf + Statusschreibung
- * POST { contractId, dryRun: true }   — Vorschau, kein Call, kein Write
+ * POST { contractId, dryRun: true }   — Einzelvorschau, kein Call, kein Write
+ * POST { dryRun: true }               — Batch über alle aktiven Qodia-Verträge
  * POST { contractId, verify: true }   — echter Call, kein Write
  */
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -21,9 +22,10 @@ const QODIA_CANCEL_URL = "https://auth.qodia.de/api/external/cancel-subscription
 const PAGE_LIMIT = 50;
 const MAX_PAGES = 200;
 const TIMEOUT_MS = 10_000;
+const DRY_RUN_END_DATE = "2026-12-31";
 
 const BodySchema = z.object({
-  contractId: z.string().uuid(),
+  contractId: z.string().uuid().optional(),
   dryRun: z.boolean().optional().default(false),
   verify: z.boolean().optional().default(false),
 }).strict().refine((body) => !(body.dryRun && body.verify), {
@@ -125,9 +127,9 @@ async function fetchUsersPage(page: number, apiKey: string): Promise<QodiaUsersP
   };
 }
 
-/** Volllast mit exaktem HFX-Match; niemals per E-Mail deduplizieren. */
-async function loadExactHfxMatches(apiKey: string, hfx: string) {
-  const matches: QodiaUser[] = [];
+/** Volllast mit exakten Namensgruppen; niemals per E-Mail deduplizieren. */
+async function loadQodiaUsersByName(apiKey: string) {
+  const byName = new Map<string, QodiaUser[]>();
   let page = 1;
   let totalPages = 1;
   let total = 0;
@@ -142,7 +144,10 @@ async function loadExactHfxMatches(apiKey: string, hfx: string) {
     totalPages = data.pagination.totalPages;
     total = data.pagination.total;
     for (const user of data.users) {
-      if (user.name === hfx) matches.push(user);
+      if (typeof user.name !== "string") continue;
+      const matches = byName.get(user.name) ?? [];
+      matches.push(user);
+      byName.set(user.name, matches);
     }
     page++;
   } while (page <= totalPages);
@@ -150,7 +155,7 @@ async function loadExactHfxMatches(apiKey: string, hfx: string) {
   if (pages !== totalPages || loadedUsers !== total) {
     throw new Error(`Lookup unvollständig: ${pages}/${totalPages} Seiten, ${loadedUsers}/${total} Konten`);
   }
-  return { matches, pages, total };
+  return { byName, pages, total };
 }
 
 /** Ein Cancel-Aufruf ohne Retry; HTTP-Status und Body werden getrennt bewertet. */
@@ -232,6 +237,104 @@ async function persistResult(
   if (updateError) throw updateError;
 }
 
+/** Rein lesender Batch: ein Volllast-Lookup, kein Cancel und kein Status-Write. */
+async function runBatchDryRun(supabase: ReturnType<typeof createClient>, apiKey: string) {
+  const { data: activeContracts, error: contractsError } = await supabase
+    .from("contracts")
+    .select("id, hfx_customer_number, effective_end_date")
+    .eq("status", "aktiv")
+    .order("hfx_customer_number", { ascending: true });
+  if (contractsError) throw contractsError;
+
+  const contracts: ContractRow[] = [];
+  for (const row of (activeContracts ?? []) as ContractRow[]) {
+    const { data: usesQodia, error: gateError } = await supabase.rpc("contract_uses_provider", {
+      _contract_id: row.id,
+      _provider: PROVIDER,
+    });
+    if (gateError) throw gateError;
+    if (usesQodia === true) contracts.push(row);
+  }
+
+  let byName: Map<string, QodiaUser[]> | null = null;
+  let lookupError: string | null = null;
+  let lookupPages = 0;
+  let lookupTotal = 0;
+  if (contracts.length > 0) {
+    try {
+      const lookup = await loadQodiaUsersByName(apiKey);
+      byName = lookup.byName;
+      lookupPages = lookup.pages;
+      lookupTotal = lookup.total;
+    } catch (error) {
+      lookupError = cleanDetail(error);
+    }
+  }
+
+  const results = contracts.map((row) => {
+    const hfx = typeof row.hfx_customer_number === "string" && row.hfx_customer_number.length > 0
+      ? row.hfx_customer_number
+      : null;
+    const hasRealEndDate = typeof row.effective_end_date === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(row.effective_end_date);
+    const result: Record<string, unknown> = {
+      contractId: row.id,
+      hfxCustomerNumber: hfx,
+      gate: { provider: PROVIDER, applicable: true },
+      endDate: hasRealEndDate ? row.effective_end_date : DRY_RUN_END_DATE,
+      endDatePlaceholder: !hasRealEndDate,
+      email: null,
+      matches: 0,
+      providerCalled: false,
+      statusWrite: false,
+    };
+    if (!hfx) {
+      return { ...result, status: "failed", detail: "hfx_customer_number fehlt; kein Kontolookup möglich." };
+    }
+    if (lookupError || !byName) {
+      return { ...result, status: "failed", detail: lookupError ?? "Kontolookup unvollständig." };
+    }
+    const matches = byName.get(hfx) ?? [];
+    result.matches = matches.length;
+    if (matches.length !== 1) {
+      return {
+        ...result,
+        status: "failed",
+        detail: `Erwartet genau einen Qodia-Kontotreffer für ${hfx}, gefunden: ${matches.length}`,
+      };
+    }
+    const email = typeof matches[0]?.email === "string" ? matches[0].email.trim() : "";
+    if (!email) {
+      return { ...result, status: "failed", detail: `Der eindeutige Qodia-Kontotreffer für ${hfx} hat keine E-Mail-Adresse` };
+    }
+    return { ...result, status: "ready", email, detail: "Eindeutiger Kontotreffer; Dry-Run ohne Anbieteraufruf." };
+  });
+
+  return {
+    success: !lookupError,
+    status: lookupError ? "failed" : "completed",
+    batch: true,
+    dryRun: true,
+    verify: false,
+    providerCalled: false,
+    statusWrite: false,
+    dryRunEndDatePlaceholder: DRY_RUN_END_DATE,
+    gate: { provider: PROVIDER, applicable: true },
+    lookup: {
+      complete: !lookupError,
+      pages: lookupPages,
+      total: lookupTotal,
+      error: lookupError,
+    },
+    summary: {
+      contracts: results.length,
+      resolved: results.filter((row) => row.status === "ready").length,
+      failed: results.filter((row) => row.status === "failed").length,
+    },
+    contracts: results,
+  };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json(405, { success: false, error: "Method not allowed" });
@@ -262,14 +365,32 @@ Deno.serve(async (req) => {
   });
 
   const { contractId, dryRun, verify } = body;
+  if (!contractId && !dryRun) {
+    return json(400, { success: false, error: { contractId: ["contractId fehlt"] } });
+  }
+  if (!contractId && dryRun) {
+    const apiKey = Deno.env.get("QODIA_API_KEY") ?? "";
+    if (!apiKey) return json(500, { success: false, error: "QODIA_API_KEY nicht konfiguriert" });
+    try {
+      return json(200, await runBatchDryRun(supabase, apiKey));
+    } catch (error) {
+      const detail = cleanDetail(error);
+      console.error(`[qodia-cancel-subscription] Batch-Dry-Run: ${detail}`);
+      return json(500, { success: false, error: detail, providerCalled: false, statusWrite: false });
+    }
+  }
+  if (!contractId) return json(400, { success: false, error: "contractId fehlt" });
+
   const writeStatus = !dryRun && !verify;
   const base = {
     contractId,
     dryRun,
     verify,
+    batch: false,
     gate: { provider: PROVIDER, applicable: false } as { provider: string; applicable: boolean },
     email: null as string | null,
     endDate: null as string | null,
+    endDatePlaceholder: false,
     providerCalled: false,
     statusWrite: false,
   };
@@ -283,10 +404,12 @@ Deno.serve(async (req) => {
     if (contractError) throw contractError;
     if (!contract) return json(404, { success: false, error: "Vertrag nicht gefunden" });
     const row = contract as ContractRow;
-    const endDate = typeof row.effective_end_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.effective_end_date)
+    const realEndDate = typeof row.effective_end_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.effective_end_date)
       ? row.effective_end_date
       : null;
+    const endDate = realEndDate ?? (dryRun ? DRY_RUN_END_DATE : null);
     base.endDate = endDate;
+    base.endDatePlaceholder = !realEndDate && dryRun;
 
     const { data: usesQodia, error: gateError } = await supabase.rpc("contract_uses_provider", {
       _contract_id: contractId,
@@ -327,12 +450,13 @@ Deno.serve(async (req) => {
     let email: string;
     let lookup: { pages: number; total: number; matches: number };
     try {
-      const result = await loadExactHfxMatches(apiKey, hfx);
-      lookup = { pages: result.pages, total: result.total, matches: result.matches.length };
-      if (result.matches.length !== 1) {
-        throw new Error(`Erwartet genau einen Qodia-Kontotreffer für ${hfx}, gefunden: ${result.matches.length}`);
+      const result = await loadQodiaUsersByName(apiKey);
+      const matches = result.byName.get(hfx) ?? [];
+      lookup = { pages: result.pages, total: result.total, matches: matches.length };
+      if (matches.length !== 1) {
+        throw new Error(`Erwartet genau einen Qodia-Kontotreffer für ${hfx}, gefunden: ${matches.length}`);
       }
-      email = typeof result.matches[0]?.email === "string" ? result.matches[0].email.trim() : "";
+      email = typeof matches[0]?.email === "string" ? matches[0].email.trim() : "";
       if (!email) throw new Error(`Der eindeutige Qodia-Kontotreffer für ${hfx} hat keine E-Mail-Adresse`);
       base.email = email;
     } catch (error) {
