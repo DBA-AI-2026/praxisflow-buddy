@@ -106,14 +106,15 @@ function buildAlertEmailHtml(todayUtc: string, items: FailedDeactivationItem[]):
   `;
 }
 
-async function contractUsesQodia(db: any, contractId: string): Promise<boolean> {
-  if (typeof db.rpc !== "function") return false;
-  const { data, error } = await db.rpc("contract_uses_provider", {
-    _contract_id: contractId,
-    _provider: PROVIDER,
-  });
+async function hasQodiaProviderRow(db: any, contractId: string): Promise<boolean> {
+  const { data, error } = await db
+    .from("contract_provider_status")
+    .select("contract_id")
+    .eq("contract_id", contractId)
+    .eq("provider", PROVIDER)
+    .maybeSingle();
   if (error) throw error;
-  return data === true;
+  return data != null;
 }
 
 async function markDeactivationPending(db: any, contractId: string): Promise<"pending" | "already_done"> {
@@ -297,8 +298,8 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
         const items: Record<string, unknown>[] = [];
         for (const entry of allCandidates) {
           const c = entry.contract;
-          const usesQodia = await contractUsesQodia(db, c.id);
-          if (!usesQodia) {
+          const hasProviderRow = await hasQodiaProviderRow(db, c.id);
+          if (!hasProviderRow) {
             items.push({
               contractId: c.id,
               hfxCustomerNumber: c.hfx_customer_number ?? null,
@@ -311,7 +312,7 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
               resolvedEmail: null,
               previewStatus: "not_applicable",
               mappingPreview: "skip_not_applicable",
-              detail: "Nicht-Qodia-Vertrag: kein Call, keine Zeile.",
+              detail: "Keine Qodia-Provider-Zeile: kein Call, keine Zeile.",
               providerCalled: false,
               statusWrite: false,
             });
@@ -391,8 +392,8 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
 
     const runQodiaDeactivation = async (contract: SweepContractRow, source: "ending" | "retry") => {
       try {
-        const usesQodia = await contractUsesQodia(db, contract.id);
-        if (!usesQodia) {
+        const hasProviderRow = await hasQodiaProviderRow(db, contract.id);
+        if (!hasProviderRow) {
           summary.qodia.not_applicable++;
           return;
         }

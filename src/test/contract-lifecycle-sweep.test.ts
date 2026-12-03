@@ -41,7 +41,6 @@ interface FixtureOptions {
   autoCancelEnabled?: boolean;
   race?: boolean;
   providerRows?: Row[];
-  qodiaIds?: string[] | ((id: string) => boolean);
   cancelImpl?: (params: CancelInvokeParams, tables: Record<string, Row[]>) => Promise<CancelInvokeResult>;
   sendMailImpl?: (params: { to: string[]; subject: string; html: string }) => Promise<void>;
   adminAuth?: boolean;
@@ -59,18 +58,8 @@ function fixture(rows: Row[] = [contract()], options: FixtureOptions = {}) {
   let fail: string | undefined;
   let race = options.race ?? false;
 
-  const isQodiaContract = (id: string) => {
-    if (typeof options.qodiaIds === "function") return options.qodiaIds(id);
-    if (Array.isArray(options.qodiaIds)) return options.qodiaIds.includes(id);
-    const found = tables.contracts.find((c) => c.id === id);
-    return String(found?.product_name ?? "").toLowerCase().includes("goä");
-  };
-
   const db = {
-    rpc: vi.fn(async (name: string, args: Record<string, unknown>) => {
-      if (name === "contract_uses_provider") {
-        return { data: args._provider === "qodia" ? isQodiaContract(String(args._contract_id)) : false, error: null };
-      }
+    rpc: vi.fn(async (name: string) => {
       throw new Error(`Unexpected rpc: ${name}`);
     }),
     from: (table: string) => {
@@ -339,7 +328,10 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
 
   it("calls qodia-cancel-subscription strictly after FiBu -> customer_events -> beendet and sends no alert on success", async () => {
     clock();
-    const f = fixture([contract("q1")], { autoCancelEnabled: true });
+    const f = fixture([contract("q1")], {
+      autoCancelEnabled: true,
+      providerRows: [{ contract_id: "q1", provider: "qodia" }],
+    });
     const res = await f.handler(request());
     const body = await res.json();
     expect(res.status).toBe(200);
@@ -348,7 +340,6 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
       "fibu_events:insert",
       "customer_events:insert",
       "contracts:update",
-      "contract_provider_status:upsert",
       "contract_provider_status:update",
       "qodia-cancel:live:q1",
     ]);
@@ -360,6 +351,7 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
     clock();
     const f = fixture([contract("q-fail")], {
       autoCancelEnabled: true,
+      providerRows: [{ contract_id: "q-fail", provider: "qodia" }],
       cancelImpl: async () => { throw new Error("Qodia Gateway 502"); },
     });
     const res = await f.handler(request());
@@ -415,6 +407,7 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
     clock();
     const f = fixture([contract("same-run")], {
       autoCancelEnabled: true,
+      providerRows: [{ contract_id: "same-run", provider: "qodia" }],
       cancelImpl: async ({ contractId }, tables) => {
         const row = tables.contract_provider_status.find((r) => r.contract_id === contractId);
         if (row) {
@@ -439,6 +432,7 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
       ],
       {
         providerRows: [
+          { contract_id: "due-qodia", provider: "qodia" },
           { contract_id: "retry-qodia", provider: "qodia", qodia_deactivation_status: "failed", qodia_deactivation_error: "Timeout" },
         ],
         adminAuth: true,
@@ -466,6 +460,68 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
     expect(f.sendAlertMail).not.toHaveBeenCalled();
     expect(f.invokeCancelSubscription).toHaveBeenCalledTimes(2);
     expect(f.invokeCancelSubscription.mock.calls.every((c) => c[0]?.dryRun === true)).toBe(true);
+  });
+
+  it("gates by contract_provider_status (provider='qodia'): mixed-product carrier with row is candidate, location without row is not_applicable", async () => {
+    clock();
+    const mixedCarrier = {
+      ...contract("carrier-i01070", "2026-11-29", "aktiv", "HFX GOÄ - die KI für ihre Privatabrechnung, HFX EBM"),
+      hfx_customer_number: "HFX-I01070",
+    };
+    const locationWithoutRow = {
+      ...contract("loc-no-row", "2026-11-29", "aktiv", "HFX GOÄ - die KI für ihre Privatabrechnung"),
+      hfx_customer_number: "HFX-I01070-05",
+    };
+    const f = fixture([mixedCarrier, locationWithoutRow], {
+      autoCancelEnabled: true,
+      providerRows: [{ contract_id: "carrier-i01070", provider: "qodia" }],
+    });
+    const res = await f.handler(request());
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({
+      ended: 2,
+      failed: 0,
+      qodia: { enabled: true, attempted: 1, sent: 1, failed: 0, not_applicable: 1, alert_mail_sent: false },
+    });
+    expect(f.invokeCancelSubscription).toHaveBeenCalledTimes(1);
+    expect(f.invokeCancelSubscription).toHaveBeenCalledWith({ contractId: "carrier-i01070", dryRun: false });
+    expect(f.tables.contract_provider_status.some((r) => r.contract_id === "loc-no-row")).toBe(false);
+  });
+
+  it("dryRun gates by contract_provider_status: mixed-product carrier with row is ready, location without row is not_applicable", async () => {
+    clock();
+    const mixedCarrier = {
+      ...contract("carrier-i01070", "2026-11-29", "aktiv", "HFX GOÄ - die KI für ihre Privatabrechnung, HFX EBM"),
+      hfx_customer_number: "HFX-I01070",
+    };
+    const locationWithoutRow = {
+      ...contract("loc-no-row", "2026-11-29", "aktiv", "HFX GOÄ - die KI für ihre Privatabrechnung"),
+      hfx_customer_number: "HFX-I01070-05",
+    };
+    const f = fixture([mixedCarrier, locationWithoutRow], {
+      providerRows: [{ contract_id: "carrier-i01070", provider: "qodia" }],
+      adminAuth: true,
+    });
+    const res = await f.handler(request({ authorization: "Bearer admin-jwt" }, JSON.stringify({ dryRun: true })));
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.summary).toMatchObject({ total: 2, ending: 2, ready: 1, failed: 0, not_applicable: 1 });
+    expect(body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        contractId: "carrier-i01070",
+        gate: { provider: "qodia", applicable: true },
+        previewStatus: "ready",
+      }),
+      expect.objectContaining({
+        contractId: "loc-no-row",
+        gate: { provider: "qodia", applicable: false },
+        previewStatus: "not_applicable",
+      }),
+    ]));
+    expect(f.invokeCancelSubscription).toHaveBeenCalledTimes(1);
+    expect(f.invokeCancelSubscription).toHaveBeenCalledWith({ contractId: "carrier-i01070", dryRun: true });
+    expect(f.writes).toHaveLength(0);
   });
 
   it("hasDeactivationProblem flags only failed and pending rows for admin visibility", () => {
