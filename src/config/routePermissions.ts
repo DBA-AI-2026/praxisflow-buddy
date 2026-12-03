@@ -26,7 +26,7 @@ export const routePermissions: RoutePermission[] = [
   // tippgeber: kein Zugriff auf Tickets, Lizenzen, Umsätze
   { path: "/tickets", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "admin"] },
   { path: "/lizenzen", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "admin"] },
-  { path: "/umsaetze", allowedRoles: ["user", "sales_partner", "sales_lead", "regional_lead", "admin"] },
+  { path: "/umsaetze", allowedRoles: ["user", "sales_lead", "regional_lead", "fibu", "admin"] },
 
   // Reservierungen
   { path: "/reservierungen", allowedRoles: ["user", "sales_partner", "regional_lead", "admin"] },

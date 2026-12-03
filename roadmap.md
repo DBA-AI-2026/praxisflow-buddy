@@ -89,5 +89,13 @@
 
 - [x] Zwei lesende Umsatz-RPCs mit Berliner Grenzen und engeren Rollenrechten ergänzen (0037).
 - [x] 41 isolierte Regel-/Berechtigungstests und Live-Summen des Admin-Abfragekerns dokumentieren; Sollwerte und Teilsummen stimmen.
-- [ ] Echte angemeldete Admin-RPC-Gegenprobe: wartet auf Zustimmung zum temporären Testkonto oder Auftraggeber-Test; Diagnosekonto hat bewusst kein EXECUTE.
+- [ ] Physische Rollenabnahme mit echten Logins durch den Auftraggeber in Schritt 2; kein temporäres Konto und keine Impersonation.
 - [x] Publish angefordert und Code-Sicherung vorbereitet; STOPP vor Schritt 2.
+
+# Auftrag D — Schritt 2 (Frontend und Excel, keine Migration)
+
+- [x] `/umsaetze` vollständig auf die beiden lesenden RPCs umstellen; Handliste und Schreibaktionen nur aus dieser Seite entfernen.
+- [x] Zeiträume, rollenabhängige Filter, Kennzahlen, Monatsdiagramm, AD-/Team-Tabelle und Rechnungsdialog umsetzen.
+- [x] Gemeinsames reines Berichtsmodul und ExcelJS-Export mit zwei Blättern, Zahlen-/Datumsformaten und aktuellem Filterstand ergänzen.
+- [x] `/umsaetze` für user/regional_lead/sales_lead/fibu/admin freigeben; sales_partner entfernen und Rollenübersicht angleichen.
+- [x] 536 Regressionstests, Excel-Gegenprobe und Browser-Oberflächentest mit RPC-Fixtures; Admin-Sollsummen 2026 und Excel-Summen stimmen. Commit, Publish/GitHub-Sync und STOPP.

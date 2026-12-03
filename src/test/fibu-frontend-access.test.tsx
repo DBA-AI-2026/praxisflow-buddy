@@ -85,9 +85,9 @@ const open = (page: React.ReactNode) => render(<MemoryRouter>{page}</MemoryRoute
 const tab = (name: RegExp) => fireEvent.mouseDown(screen.getByRole("tab", { name }), { button: 0, ctrlKey: false });
 
 describe("fibu permissions", () => {
-  it("allows exactly the five approved routes, never /export or admin", () => {
+  it("allows exactly the six approved routes including /umsaetze, never /export or admin", () => {
     expect(routePermissions.filter((r) => canAccessRoute(r.path, "fibu")).map((r) => r.path).sort())
-      .toEqual(["/buchhaltung", "/rechnungen", "/vertrieb/provisionen", "/sicherheit", "/mein-konto"].sort());
+      .toEqual(["/buchhaltung", "/rechnungen", "/umsaetze", "/vertrieb/provisionen", "/sicherheit", "/mein-konto"].sort());
     expect(canAccessRoute("/export", "fibu")).toBe(false);
     expect(canAccessRoute("/admin/users", "fibu")).toBe(false);
   });

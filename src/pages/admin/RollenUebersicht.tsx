@@ -145,10 +145,11 @@ const MODULES: ModuleAccess[] = [
     path: "/umsaetze",
     access: {
       tippgeber:     "none",
-      sales_partner: "both",
+      sales_partner: "none",
       user:          "both",
       regional_lead: "both",
       sales_lead:    "both",
+      fibu:          "both",
       admin:         "both",
     },
   },
