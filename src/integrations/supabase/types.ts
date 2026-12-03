@@ -2962,6 +2962,43 @@ export type Database = {
         }
         Relationships: []
       }
+      umsatz_report_dispatches: {
+        Row: {
+          created_at: string
+          error: string | null
+          id: string
+          mode: string
+          period_key: string
+          recipients: string[]
+          sent_at: string | null
+          status: string
+          triggered_by: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          error?: string | null
+          id?: string
+          mode: string
+          period_key: string
+          recipients: string[]
+          sent_at?: string | null
+          status: string
+          triggered_by?: string | null
+        }
+        Update: {
+          created_at?: string
+          error?: string | null
+          id?: string
+          mode?: string
+          period_key?: string
+          recipients?: string[]
+          sent_at?: string | null
+          status?: string
+          triggered_by?: string | null
+        }
+        Relationships: []
+      }
       usage_charges: {
         Row: {
           contract_id: string | null
@@ -3276,6 +3313,77 @@ export type Database = {
           praxis_name: string
         }[]
       }
+      _umsatz_rechnungen_core: {
+        Args: {
+          p_actor_uid: string
+          p_all_access: boolean
+          p_customer: string
+          p_from: string
+          p_own: boolean
+          p_product: string
+          p_regional: boolean
+          p_sales_partner_id: string
+          p_to: string
+        }
+        Returns: {
+          ad_name: string
+          bezahlt_am: string
+          brutto: number
+          datum: string
+          erstattet_am: string
+          grundgebuehr_netto: number
+          invoice_id: string
+          kunde: string
+          kundennr: string
+          netto: number
+          nutzung_netto: number
+          produkt: string
+          provision_angelegt: number
+          rechnungsnr: string
+          sales_partner_id: string
+          status: string
+          typ: string
+        }[]
+      }
+      _umsatz_uebersicht_core: {
+        Args: {
+          p_actor_uid: string
+          p_all_access: boolean
+          p_customer: string
+          p_from: string
+          p_own: boolean
+          p_product: string
+          p_regional: boolean
+          p_sales_partner_ids: string[]
+          p_to: string
+        }
+        Returns: {
+          ad_name: string
+          anz_rechnungen: number
+          davon_grundgebuehr_netto: number
+          davon_nutzung_netto: number
+          davon_sonstige_netto: number
+          erstattet_brutto: number
+          monat: string
+          offen_brutto: number
+          prov_angelegt: number
+          prov_ausgezahlt: number
+          prov_ausstehend: number
+          prov_freigegeben: number
+          provisionsquote: number
+          regional_lead_id: string
+          regional_lead_name: string
+          rolle: string
+          sales_partner_id: string
+          storno_netto: number
+          umsatz_brutto: number
+          umsatz_netto: number
+          vereinnahmt_brutto: number
+          vertraege_aktiv: number
+          vertraege_gekuendigt: number
+          vertraege_neu: number
+        }[]
+      }
       admin_create_free_quota_grant: {
         Args: {
           p_grant_type: string
@@ -3538,6 +3646,28 @@ export type Database = {
           typ: string
         }[]
       }
+      get_umsatz_rechnungen_system: {
+        Args: { p_from: string; p_to: string }
+        Returns: {
+          ad_name: string
+          bezahlt_am: string
+          brutto: number
+          datum: string
+          erstattet_am: string
+          grundgebuehr_netto: number
+          invoice_id: string
+          kunde: string
+          kundennr: string
+          netto: number
+          nutzung_netto: number
+          produkt: string
+          provision_angelegt: number
+          rechnungsnr: string
+          sales_partner_id: string
+          status: string
+          typ: string
+        }[]
+      }
       get_umsatz_uebersicht: {
         Args: {
           p_customer?: string
@@ -3546,6 +3676,35 @@ export type Database = {
           p_sales_partner_ids?: string[]
           p_to: string
         }
+        Returns: {
+          ad_name: string
+          anz_rechnungen: number
+          davon_grundgebuehr_netto: number
+          davon_nutzung_netto: number
+          davon_sonstige_netto: number
+          erstattet_brutto: number
+          monat: string
+          offen_brutto: number
+          prov_angelegt: number
+          prov_ausgezahlt: number
+          prov_ausstehend: number
+          prov_freigegeben: number
+          provisionsquote: number
+          regional_lead_id: string
+          regional_lead_name: string
+          rolle: string
+          sales_partner_id: string
+          storno_netto: number
+          umsatz_brutto: number
+          umsatz_netto: number
+          vereinnahmt_brutto: number
+          vertraege_aktiv: number
+          vertraege_gekuendigt: number
+          vertraege_neu: number
+        }[]
+      }
+      get_umsatz_uebersicht_system: {
+        Args: { p_from: string; p_to: string }
         Returns: {
           ad_name: string
           anz_rechnungen: number

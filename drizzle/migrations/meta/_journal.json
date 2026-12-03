@@ -267,6 +267,13 @@
       "when": 1796298507547,
       "tag": "0037_umsatz_live_readonly_rpcs",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796302844816,
+      "tag": "0038_umsatz_report_system_rpcs_and_dispatches",
+      "breakpoints": true
     }
   ]
 }
