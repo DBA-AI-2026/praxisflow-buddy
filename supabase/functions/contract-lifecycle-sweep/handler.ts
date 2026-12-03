@@ -1,5 +1,7 @@
+import { evaluateQodiaDeactivationGate, QODIA_PROVIDER } from "../_shared/qodiaGate.ts";
+
 const SOURCE = "contract_lifecycle_sweep";
-const PROVIDER = "qodia";
+const PROVIDER = QODIA_PROVIDER;
 const PAGE_SIZE = 200;
 
 export const ALERT_RECIPIENTS = [
@@ -104,17 +106,6 @@ function buildAlertEmailHtml(todayUtc: string, items: FailedDeactivationItem[]):
       <p style="font-size:13px;color:#4b5563;">Details: HFX-Dashboard → Kunden &amp; Verträge → Praxen-Journey (Admin-Hinweis).</p>
     </div>
   `;
-}
-
-async function hasQodiaProviderRow(db: any, contractId: string): Promise<boolean> {
-  const { data, error } = await db
-    .from("contract_provider_status")
-    .select("contract_id")
-    .eq("contract_id", contractId)
-    .eq("provider", PROVIDER)
-    .maybeSingle();
-  if (error) throw error;
-  return data != null;
 }
 
 async function markDeactivationPending(db: any, contractId: string): Promise<"pending" | "already_done"> {
@@ -298,8 +289,8 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
         const items: Record<string, unknown>[] = [];
         for (const entry of allCandidates) {
           const c = entry.contract;
-          const hasProviderRow = await hasQodiaProviderRow(db, c.id);
-          if (!hasProviderRow) {
+          const gate = await evaluateQodiaDeactivationGate(db, c.id, c.product_name);
+          if (gate.decision === "not_applicable") {
             items.push({
               contractId: c.id,
               hfxCustomerNumber: c.hfx_customer_number ?? null,
@@ -308,11 +299,40 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
               currentContractStatus: c.status ?? (entry.source === "retry" ? "beendet" : "aktiv"),
               currentDeactivationStatus: entry.currentDeactivationStatus,
               endDate: c.effective_end_date ?? null,
-              gate: { provider: PROVIDER, applicable: false },
+              gate: {
+                provider: PROVIDER,
+                applicable: false,
+                hasProviderRow: false,
+                hasQodiaProductFlag: false,
+              },
               resolvedEmail: null,
               previewStatus: "not_applicable",
               mappingPreview: "skip_not_applicable",
-              detail: "Keine Qodia-Provider-Zeile: kein Call, keine Zeile.",
+              detail: gate.reason,
+              providerCalled: false,
+              statusWrite: false,
+            });
+            continue;
+          }
+          if (gate.decision === "missing_provider_row") {
+            items.push({
+              contractId: c.id,
+              hfxCustomerNumber: c.hfx_customer_number ?? null,
+              praxis: c.praxis || c.customer_name || null,
+              source: entry.source,
+              currentContractStatus: c.status ?? (entry.source === "retry" ? "beendet" : "aktiv"),
+              currentDeactivationStatus: entry.currentDeactivationStatus,
+              endDate: c.effective_end_date ?? null,
+              gate: {
+                provider: PROVIDER,
+                applicable: true,
+                hasProviderRow: false,
+                hasQodiaProductFlag: true,
+              },
+              resolvedEmail: null,
+              previewStatus: "failed",
+              mappingPreview: "missing_provider_row",
+              detail: gate.reason,
               providerCalled: false,
               statusWrite: false,
             });
@@ -334,7 +354,12 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
             currentContractStatus: c.status ?? (entry.source === "retry" ? "beendet" : "aktiv"),
             currentDeactivationStatus: entry.currentDeactivationStatus,
             endDate: preview.endDate ?? c.effective_end_date ?? null,
-            gate: { provider: PROVIDER, applicable: true },
+            gate: {
+              provider: PROVIDER,
+              applicable: true,
+              hasProviderRow: true,
+              hasQodiaProductFlag: gate.hasQodiaProductFlag,
+            },
             resolvedEmail: preview.email ?? null,
             previewStatus: ready ? "ready" : "failed",
             mappingPreview: ready ? "would_cancel_subscription" : "would_fail",
@@ -392,9 +417,29 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
 
     const runQodiaDeactivation = async (contract: SweepContractRow, source: "ending" | "retry") => {
       try {
-        const hasProviderRow = await hasQodiaProviderRow(db, contract.id);
-        if (!hasProviderRow) {
+        const gate = await evaluateQodiaDeactivationGate(db, contract.id, contract.product_name);
+        if (gate.decision === "not_applicable") {
           summary.qodia.not_applicable++;
+          return;
+        }
+        if (gate.decision === "missing_provider_row") {
+          attemptedQodiaIds.add(contract.id);
+          const reason = cleanReason(gate.reason);
+          try {
+            await persistDeactivationFailure(db, contract.id, reason, (deps.now ?? (() => new Date()))().toISOString());
+          } catch (persistErr) {
+            log.error(`[${SOURCE}] qodia persist failed contract_id=${contract.id}: ${cleanReason(persistErr)}`);
+          }
+          summary.qodia.failed++;
+          failedDeactivations.push({
+            contract_id: contract.id,
+            hfx_customer_number: contract.hfx_customer_number ?? null,
+            praxis: contract.praxis || contract.customer_name || "–",
+            effective_end_date: contract.effective_end_date ?? null,
+            source,
+            reason,
+          });
+          log.error(`[${SOURCE}] qodia deactivation missing_provider_row contract_id=${contract.id} source=${source} reason=${reason}`);
           return;
         }
         attemptedQodiaIds.add(contract.id);

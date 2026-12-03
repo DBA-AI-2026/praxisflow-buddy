@@ -3,9 +3,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { z } from "zod";
+import { evaluateQodiaDeactivationGate, QODIA_PROVIDER } from "../../supabase/functions/_shared/qodiaGate";
 
 type Handler = (request: Request) => Promise<Response>;
-type Row = { id: string; hfx_customer_number: string | null; effective_end_date: string | null; status?: string };
+type Row = {
+  id: string;
+  hfx_customer_number: string | null;
+  effective_end_date: string | null;
+  product_name?: string | null;
+  status?: string;
+};
 type ProviderReply = { status?: number; body?: unknown; throw?: Error };
 
 const CONTRACT_ID = "bb838227-d725-41f0-80f0-9386a28e4c2a";
@@ -14,6 +21,12 @@ const PROVIDER_EMAIL = "real-konto@example.test";
 const END_DATE = "2026-11-30";
 const USERS_URL = "https://auth.qodia.de/api/external/users";
 const CANCEL_URL = "https://auth.qodia.de/api/external/cancel-subscription";
+const DEFAULT_PRODUCTS = [
+  { name: "HFX GOÄ - die KI für ihre Privatabrechnung", provider_flags: { qodia: true } },
+  { name: "HFX GOÄ/GOZ Live-Check", provider_flags: { qodia: true } },
+  { name: "HFX EBM", provider_flags: { honorarplus: true } },
+  { name: "HFX Doku", provider_flags: {} },
+];
 
 function usersPage(users: unknown[] = [{ name: HFX, email: PROVIDER_EMAIL }], page = 1, totalPages = 1, total = users.length) {
   return { body: { success: true, users, pagination: { page, limit: 50, total, totalPages } } };
@@ -22,7 +35,8 @@ function usersPage(users: unknown[] = [{ name: HFX, email: PROVIDER_EMAIL }], pa
 function fixture(options: {
   contract?: Row | null;
   contracts?: Row[];
-  qodia?: boolean | Record<string, boolean>;
+  providerRows?: Array<{ contract_id: string; provider: string }>;
+  products?: Array<{ name: string; provider_flags: Record<string, unknown> }>;
   apiKey?: string;
   users?: Array<ProviderReply | Error>;
   cancel?: ProviderReply | Error;
@@ -30,15 +44,16 @@ function fixture(options: {
   persistError?: boolean;
 } = {}) {
   const contract = options.contract === undefined
-    ? { id: CONTRACT_ID, hfx_customer_number: HFX, effective_end_date: END_DATE }
+    ? { id: CONTRACT_ID, hfx_customer_number: HFX, effective_end_date: END_DATE, product_name: "HFX GOÄ - die KI für ihre Privatabrechnung" }
     : options.contract;
   const contractRows = options.contracts ?? (contract ? [contract] : []);
+  const providerRows = options.providerRows ?? contractRows.map((row) => ({ contract_id: row.id, provider: "qodia" }));
+  const products = options.products ?? DEFAULT_PRODUCTS;
   const writes: Record<string, unknown>[] = [];
   const upserts: Record<string, unknown>[] = [];
-  const rpc = vi.fn(async (_name: string, args: { _contract_id: string }) => ({
-    data: typeof options.qodia === "object" ? options.qodia[args._contract_id] ?? true : options.qodia ?? true,
-    error: null,
-  }));
+  const rpc = vi.fn(async (name: string) => {
+    throw new Error(`Unexpected rpc: ${name}`);
+  });
   const selectedContractFields: string[] = [];
   const db = {
     rpc,
@@ -65,17 +80,44 @@ function fixture(options: {
         return q;
       }
       if (table === "contract_provider_status") {
+        let cid: string | undefined;
+        let prov: string | undefined;
+        let mode: "select" | "update" = "select";
         const q: any = {
+          select: () => { mode = "select"; return q; },
           upsert: async (value: Record<string, unknown>) => {
             upserts.push(value);
             return { error: options.persistError ? { message: "offline upsert failure" } : null };
           },
-          update: (value: Record<string, unknown>) => { writes.push(value); return q; },
-          eq: () => q,
+          update: (value: Record<string, unknown>) => { mode = "update"; writes.push(value); return q; },
+          eq: (key: string, value: string) => {
+            if (key === "contract_id") cid = value;
+            if (key === "provider") prov = value;
+            return q;
+          },
+          maybeSingle: async () => ({
+            data: providerRows.find((r) => r.contract_id === cid && r.provider === prov) ?? null,
+            error: null,
+          }),
           then: (resolve: (value: unknown) => unknown) => Promise.resolve({
-            data: options.persistError ? null : [{}],
-            error: options.persistError ? { message: "offline update failure" } : null,
+            data: mode === "update" && options.persistError ? null : [{}],
+            error: mode === "update" && options.persistError ? { message: "offline update failure" } : null,
           }).then(resolve),
+        };
+        return q;
+      }
+      if (table === "products") {
+        let name: string | undefined;
+        const q: any = {
+          select: () => q,
+          eq: (key: string, value: string) => {
+            if (key === "name") name = value;
+            return q;
+          },
+          maybeSingle: async () => ({
+            data: products.find((p) => p.name === name) ?? null,
+            error: null,
+          }),
         };
         return q;
       }
@@ -121,12 +163,17 @@ function fixture(options: {
       return undefined;
     } },
   };
-  new Function("Deno", "createClient", "corsHeaders", "z", "requireActiveRole", "fetch", "console", code)(
+  new Function(
+    "Deno", "createClient", "corsHeaders", "z", "requireActiveRole",
+    "evaluateQodiaDeactivationGate", "QODIA_PROVIDER", "fetch", "console", code,
+  )(
     Deno,
     () => db,
     { "Access-Control-Allow-Origin": "*" },
     z,
     requireActiveRole,
+    evaluateQodiaDeactivationGate,
+    QODIA_PROVIDER,
     fetchMock,
     { error: vi.fn(), log: vi.fn() },
   );
@@ -177,12 +224,76 @@ describe("qodia-cancel-subscription access and input", () => {
 });
 
 describe("provider gate and exact account resolution", () => {
-  it("marks non-Qodia as not_applicable without lookup, call or attempt timestamp", async () => {
-    const f = fixture({ qodia: false });
+  it("treats neither provider row nor Qodia product flag as not_applicable without lookup, call or status row", async () => {
+    const f = fixture({
+      contract: { id: CONTRACT_ID, hfx_customer_number: HFX, effective_end_date: END_DATE, product_name: "HFX EBM" },
+      providerRows: [],
+    });
     const body = await (await f.run()).json();
-    expect(body).toMatchObject({ success: true, status: "not_applicable", providerCalled: false, statusWrite: true });
+    expect(body).toMatchObject({
+      success: true, status: "not_applicable",
+      gate: { provider: "qodia", applicable: false, hasProviderRow: false, hasQodiaProductFlag: false },
+      providerCalled: false, statusWrite: false,
+    });
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.writes[0]).toEqual({ qodia_deactivation_status: "not_applicable", qodia_deactivation_error: null });
+    expect(f.writes).toHaveLength(0);
+    expect(f.upserts).toHaveLength(0);
+    expect(f.rpc).not.toHaveBeenCalled();
+  });
+  it("accepts mixed-product carrier I01070 with qodia provider row as candidate without RPC", async () => {
+    const carrier = {
+      id: CONTRACT_ID,
+      hfx_customer_number: "HFX-I01070",
+      effective_end_date: END_DATE,
+      product_name: "HFX GOÄ - die KI für ihre Privatabrechnung, HFX EBM",
+    };
+    const f = fixture({
+      contract: carrier,
+      providerRows: [{ contract_id: CONTRACT_ID, provider: "qodia" }],
+      users: [usersPage([{ name: "HFX-I01070", email: PROVIDER_EMAIL }])],
+    });
+    const dryBody = await (await f.run({ contractId: CONTRACT_ID, dryRun: true })).json();
+    expect(dryBody).toMatchObject({
+      success: true, status: "ready", email: PROVIDER_EMAIL,
+      gate: { provider: "qodia", applicable: true, hasProviderRow: true },
+      providerCalled: false, statusWrite: false,
+    });
+    const liveBody = await (await f.run({ contractId: CONTRACT_ID })).json();
+    expect(liveBody).toMatchObject({
+      success: true, status: "sent", email: PROVIDER_EMAIL, providerCalled: true, statusWrite: true,
+    });
+    expect(f.rpc).not.toHaveBeenCalled();
+  });
+  it("treats Qodia product flag without provider row as failed/clarification, never silently not_applicable", async () => {
+    const unsynced = {
+      id: CONTRACT_ID,
+      hfx_customer_number: HFX,
+      effective_end_date: END_DATE,
+      product_name: "HFX GOÄ - die KI für ihre Privatabrechnung",
+    };
+    const live = fixture({ contract: unsynced, providerRows: [] });
+    const liveBody = await (await live.run()).json();
+    expect(liveBody).toMatchObject({
+      success: false, status: "failed", mapping: "missing_provider_row",
+      gate: { provider: "qodia", applicable: true, hasProviderRow: false, hasQodiaProductFlag: true },
+      providerCalled: false, statusWrite: true,
+    });
+    expect(live.fetchMock).not.toHaveBeenCalled();
+    expect(live.writes[0]).toMatchObject({
+      qodia_deactivation_status: "failed",
+      qodia_deactivation_error: expect.stringContaining("ohne Provider-Zeile"),
+      qodia_deactivation_attempted_at: expect.any(String),
+    });
+
+    const dry = fixture({ contract: unsynced, providerRows: [] });
+    const dryBody = await (await dry.run({ contractId: CONTRACT_ID, dryRun: true })).json();
+    expect(dryBody).toMatchObject({
+      success: false, status: "failed", mapping: "missing_provider_row",
+      providerCalled: false, statusWrite: false,
+    });
+    expect(dry.writes).toHaveLength(0);
+    expect(dry.upserts).toHaveLength(0);
+    expect(dry.fetchMock).not.toHaveBeenCalled();
   });
   it("dryRun returns the provider account mail and exact date without reading contracts.email or writing", async () => {
     const f = fixture();
@@ -278,18 +389,24 @@ describe("batch dryRun over active Qodia contracts", () => {
     "00000000-0000-0000-0000-000000000006",
   ];
   const batchContracts: Row[] = [
-    { id: ids[0]!, hfx_customer_number: "HFX-A", effective_end_date: null },
-    { id: ids[1]!, hfx_customer_number: "HFX-B", effective_end_date: END_DATE },
-    { id: ids[2]!, hfx_customer_number: "HFX-C", effective_end_date: null },
-    { id: ids[3]!, hfx_customer_number: "HFX-D", effective_end_date: null },
-    { id: ids[4]!, hfx_customer_number: "HFX-INACTIVE", effective_end_date: null, status: "beendet" },
-    { id: ids[5]!, hfx_customer_number: "HFX-NON-QODIA", effective_end_date: null },
+    { id: ids[0]!, hfx_customer_number: "HFX-A", effective_end_date: null, product_name: "HFX GOÄ - die KI für ihre Privatabrechnung, HFX EBM" },
+    { id: ids[1]!, hfx_customer_number: "HFX-B", effective_end_date: END_DATE, product_name: "HFX GOÄ - die KI für ihre Privatabrechnung" },
+    { id: ids[2]!, hfx_customer_number: "HFX-C", effective_end_date: null, product_name: "HFX GOÄ - die KI für ihre Privatabrechnung" },
+    { id: ids[3]!, hfx_customer_number: "HFX-D", effective_end_date: null, product_name: "HFX GOÄ - die KI für ihre Privatabrechnung" },
+    { id: ids[4]!, hfx_customer_number: "HFX-INACTIVE", effective_end_date: null, status: "beendet", product_name: "HFX GOÄ - die KI für ihre Privatabrechnung" },
+    { id: ids[5]!, hfx_customer_number: "HFX-NON-QODIA", effective_end_date: null, product_name: "HFX EBM" },
   ];
 
   it("reports exact resolution per contract with one lookup, placeholder dates and no calls or writes", async () => {
     const f = fixture({
       contracts: batchContracts,
-      qodia: { [ids[5]!]: false },
+      providerRows: [
+        { contract_id: ids[0]!, provider: "qodia" },
+        { contract_id: ids[1]!, provider: "qodia" },
+        { contract_id: ids[2]!, provider: "qodia" },
+        { contract_id: ids[3]!, provider: "qodia" },
+        { contract_id: ids[4]!, provider: "qodia" },
+      ],
       users: [usersPage([
         { name: "HFX-A", email: "a@example.test" },
         { name: "HFX-B", email: "b@example.test" },
@@ -315,6 +432,35 @@ describe("batch dryRun over active Qodia contracts", () => {
     expect(f.fetchMock.mock.calls.some(call => call[0] === CANCEL_URL)).toBe(false);
     expect(f.writes).toHaveLength(0);
     expect(f.upserts).toHaveLength(0);
+  });
+
+  it("batch dryRun flags Qodia product without provider row as missing_provider_row while excluding non-Qodia", async () => {
+    const unsyncedId = "00000000-0000-0000-0000-000000000099";
+    const f = fixture({
+      contracts: [
+        batchContracts[0]!,
+        { id: unsyncedId, hfx_customer_number: "HFX-UNSYNCED", effective_end_date: null, product_name: "HFX GOÄ - die KI für ihre Privatabrechnung" },
+        batchContracts[5]!,
+      ],
+      providerRows: [{ contract_id: ids[0]!, provider: "qodia" }],
+      users: [usersPage([{ name: "HFX-A", email: "a@example.test" }], 1, 1, 1)],
+    });
+    const body = await (await f.run({ dryRun: true })).json();
+    expect(body).toMatchObject({
+      success: true, status: "completed", batch: true, dryRun: true,
+      summary: { contracts: 2, resolved: 1, failed: 1 },
+    });
+    expect(body.contracts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ hfxCustomerNumber: "HFX-A", status: "ready", email: "a@example.test" }),
+      expect.objectContaining({
+        hfxCustomerNumber: "HFX-UNSYNCED",
+        status: "failed",
+        mapping: "missing_provider_row",
+        gate: { provider: "qodia", applicable: true, hasProviderRow: false, hasQodiaProductFlag: true },
+      }),
+    ]));
+    expect(f.rpc).not.toHaveBeenCalled();
+    expect(f.writes).toHaveLength(0);
   });
 
   it("marks every selected contract failed when the shared pagination is incomplete", async () => {

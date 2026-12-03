@@ -15,8 +15,9 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { z } from "npm:zod@3";
 import { requireActiveRole } from "../_shared/auth.ts";
+import { evaluateQodiaDeactivationGate, QODIA_PROVIDER } from "../_shared/qodiaGate.ts";
 
-const PROVIDER = "qodia";
+const PROVIDER = QODIA_PROVIDER;
 const QODIA_USERS_URL = "https://auth.qodia.de/api/external/users";
 const QODIA_CANCEL_URL = "https://auth.qodia.de/api/external/cancel-subscription";
 const PAGE_LIMIT = 50;
@@ -43,6 +44,7 @@ interface ContractRow {
   id: string;
   hfx_customer_number: string | null;
   effective_end_date: string | null;
+  product_name?: string | null;
 }
 
 interface QodiaUser {
@@ -241,26 +243,23 @@ async function persistResult(
 async function runBatchDryRun(supabase: ReturnType<typeof createClient>, apiKey: string) {
   const { data: activeContracts, error: contractsError } = await supabase
     .from("contracts")
-    .select("id, hfx_customer_number, effective_end_date")
+    .select("id, hfx_customer_number, effective_end_date, product_name")
     .eq("status", "aktiv")
     .order("hfx_customer_number", { ascending: true });
   if (contractsError) throw contractsError;
 
-  const contracts: ContractRow[] = [];
+  const selected: Array<{ row: ContractRow; gate: Awaited<ReturnType<typeof evaluateQodiaDeactivationGate>> }> = [];
   for (const row of (activeContracts ?? []) as ContractRow[]) {
-    const { data: usesQodia, error: gateError } = await supabase.rpc("contract_uses_provider", {
-      _contract_id: row.id,
-      _provider: PROVIDER,
-    });
-    if (gateError) throw gateError;
-    if (usesQodia === true) contracts.push(row);
+    const gate = await evaluateQodiaDeactivationGate(supabase, row.id, row.product_name);
+    if (gate.decision !== "not_applicable") selected.push({ row, gate });
   }
 
+  const hasLookupCandidates = selected.some((entry) => entry.gate.decision === "candidate");
   let byName: Map<string, QodiaUser[]> | null = null;
   let lookupError: string | null = null;
   let lookupPages = 0;
   let lookupTotal = 0;
-  if (contracts.length > 0) {
+  if (hasLookupCandidates) {
     try {
       const lookup = await loadQodiaUsersByName(apiKey);
       byName = lookup.byName;
@@ -271,7 +270,7 @@ async function runBatchDryRun(supabase: ReturnType<typeof createClient>, apiKey:
     }
   }
 
-  const results = contracts.map((row) => {
+  const results = selected.map(({ row, gate }) => {
     const hfx = typeof row.hfx_customer_number === "string" && row.hfx_customer_number.length > 0
       ? row.hfx_customer_number
       : null;
@@ -280,7 +279,12 @@ async function runBatchDryRun(supabase: ReturnType<typeof createClient>, apiKey:
     const result: Record<string, unknown> = {
       contractId: row.id,
       hfxCustomerNumber: hfx,
-      gate: { provider: PROVIDER, applicable: true },
+      gate: {
+        provider: PROVIDER,
+        applicable: true,
+        hasProviderRow: gate.hasProviderRow,
+        hasQodiaProductFlag: gate.hasQodiaProductFlag,
+      },
       endDate: hasRealEndDate ? row.effective_end_date : DRY_RUN_END_DATE,
       endDatePlaceholder: !hasRealEndDate,
       email: null,
@@ -288,6 +292,9 @@ async function runBatchDryRun(supabase: ReturnType<typeof createClient>, apiKey:
       providerCalled: false,
       statusWrite: false,
     };
+    if (gate.decision === "missing_provider_row") {
+      return { ...result, status: "failed", mapping: "missing_provider_row", detail: gate.reason };
+    }
     if (!hfx) {
       return { ...result, status: "failed", detail: "hfx_customer_number fehlt; kein Kontolookup möglich." };
     }
@@ -387,7 +394,17 @@ Deno.serve(async (req) => {
     dryRun,
     verify,
     batch: false,
-    gate: { provider: PROVIDER, applicable: false } as { provider: string; applicable: boolean },
+    gate: {
+      provider: PROVIDER,
+      applicable: false,
+      hasProviderRow: false,
+      hasQodiaProductFlag: null,
+    } as {
+      provider: string;
+      applicable: boolean;
+      hasProviderRow: boolean;
+      hasQodiaProductFlag: boolean | null;
+    },
     email: null as string | null,
     endDate: null as string | null,
     endDatePlaceholder: false,
@@ -398,7 +415,7 @@ Deno.serve(async (req) => {
   try {
     const { data: contract, error: contractError } = await supabase
       .from("contracts")
-      .select("id, hfx_customer_number, effective_end_date")
+      .select("id, hfx_customer_number, effective_end_date, product_name")
       .eq("id", contractId)
       .maybeSingle();
     if (contractError) throw contractError;
@@ -411,23 +428,35 @@ Deno.serve(async (req) => {
     base.endDate = endDate;
     base.endDatePlaceholder = !realEndDate && dryRun;
 
-    const { data: usesQodia, error: gateError } = await supabase.rpc("contract_uses_provider", {
-      _contract_id: contractId,
-      _provider: PROVIDER,
-    });
-    if (gateError) throw gateError;
-    base.gate.applicable = usesQodia === true;
+    const gate = await evaluateQodiaDeactivationGate(supabase, contractId, row.product_name);
+    base.gate = {
+      provider: PROVIDER,
+      applicable: gate.applicable,
+      hasProviderRow: gate.hasProviderRow,
+      hasQodiaProductFlag: gate.hasQodiaProductFlag,
+    };
 
-    if (!base.gate.applicable) {
-      if (writeStatus) {
-        await persistResult(supabase, contractId, "not_applicable", null, null);
-        base.statusWrite = true;
-      }
+    if (gate.decision === "not_applicable") {
       return json(200, {
         ...base,
         success: true,
         status: "not_applicable",
-        detail: "Vertrag nutzt Qodia nicht; kein Lookup und kein Anbieteraufruf.",
+        detail: gate.reason,
+      });
+    }
+
+    if (gate.decision === "missing_provider_row") {
+      const attemptedAt = new Date().toISOString();
+      if (writeStatus) {
+        await persistResult(supabase, contractId, "failed", gate.reason, attemptedAt);
+        base.statusWrite = true;
+      }
+      return json(200, {
+        ...base,
+        success: false,
+        status: "failed",
+        mapping: "missing_provider_row",
+        detail: gate.reason,
       });
     }
 
