@@ -25,8 +25,13 @@ export interface CancelInvokeResult {
   providerCalled?: boolean;
 }
 
+export function parseQodiaAutoCancelEnabled(value: string | undefined): boolean {
+  return value === "true";
+}
+
 export interface SweepHandlerDeps {
   corsHeaders?: Record<string, string>;
+  isQodiaAutoCancelEnabled: () => boolean;
   authenticateCron: (req: Request) => Response | null;
   isServiceRole: (req: Request) => boolean;
   requireAdmin: (req: Request) => Promise<{ userId: string } | Response>;
@@ -341,6 +346,7 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
         return json({
           success: true,
           dryRun: true,
+          auto_cancel_enabled: deps.isQodiaAutoCancelEnabled(),
           today_utc: todayUtc,
           providerCalled: false,
           statusWrite: false,
@@ -361,11 +367,14 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
       }
     }
 
+    const qodiaAutoCancelEnabled = deps.isQodiaAutoCancelEnabled();
     const summary = {
       today_utc: todayUtc, candidates: 0, ended: 0, skipped: 0, failed: 0,
       fibu_created: 0, customer_events_created: 0,
       errors: [] as { contract_id: string; stage: string; code: string }[],
       qodia: {
+        enabled: qodiaAutoCancelEnabled,
+        skipped_disabled: 0,
         attempted: 0,
         retried: 0,
         sent: 0,
@@ -539,21 +548,27 @@ export function createContractLifecycleSweepHandler(deps: SweepHandlerDeps) {
           }
 
           if (endedNow) {
-            await runQodiaDeactivation(contract, "ending");
+            if (qodiaAutoCancelEnabled) {
+              await runQodiaDeactivation(contract, "ending");
+            } else {
+              summary.qodia.skipped_disabled++;
+            }
           }
         }
         cursor = contracts[contracts.length - 1]?.id;
         if (contracts.length < PAGE_SIZE) break;
       }
 
-      // Phase 2: Retry-Selektion für beendete Qodia-Verträge mit pending/failed
-      try {
-        const retryCandidates = await loadRetryCandidates(db, attemptedQodiaIds);
-        for (const { contract } of retryCandidates) {
-          await runQodiaDeactivation(contract, "retry");
+      // Phase 2: Retry-Selektion nur bei ausdrücklich aktivierter Auto-Abmeldung.
+      if (qodiaAutoCancelEnabled) {
+        try {
+          const retryCandidates = await loadRetryCandidates(db, attemptedQodiaIds);
+          for (const { contract } of retryCandidates) {
+            await runQodiaDeactivation(contract, "retry");
+          }
+        } catch (retryErr) {
+          log.error(`[${SOURCE}] qodia retry selection failed: ${cleanReason(retryErr)}`);
         }
-      } catch (retryErr) {
-        log.error(`[${SOURCE}] qodia retry selection failed: ${cleanReason(retryErr)}`);
       }
 
       // Phase 3: Sammel-Alarmmail nur bei failed-Fällen

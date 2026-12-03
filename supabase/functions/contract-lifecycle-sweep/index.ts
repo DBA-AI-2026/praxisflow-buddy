@@ -3,13 +3,19 @@ import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { Resend } from "npm:resend@4.0.0";
 import { authenticateCronRequest } from "../_shared/cron-auth.ts";
 import { requireActiveRole } from "../_shared/auth.ts";
-import { createContractLifecycleSweepHandler, type CancelInvokeResult } from "./handler.ts";
+import {
+  createContractLifecycleSweepHandler,
+  parseQodiaAutoCancelEnabled,
+  type CancelInvokeResult,
+} from "./handler.ts";
 
 // Once daily at 12:00 UTC. On the 1st this MUST follow auto-invoice (06:00 UTC),
 // otherwise the final month can disappear from billing. Six hours is only a
 // buffer, NOT a check that billing succeeded; revisit before a paid cancellation.
 const handler = createContractLifecycleSweepHandler({
   corsHeaders,
+  // Fail closed: only the exact opt-in value enables real provider cancellations.
+  isQodiaAutoCancelEnabled: () => parseQodiaAutoCancelEnabled(Deno.env.get("QODIA_AUTO_CANCEL_ENABLED")),
   authenticateCron: authenticateCronRequest,
   isServiceRole: (req) => {
     const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";

@@ -6,6 +6,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import ts from "typescript";
 import {
   createContractLifecycleSweepHandler,
+  parseQodiaAutoCancelEnabled,
   ALERT_RECIPIENTS,
   type CancelInvokeParams,
   type CancelInvokeResult,
@@ -37,6 +38,7 @@ function contract(
 
 interface FixtureOptions {
   secret?: string;
+  autoCancelEnabled?: boolean;
   race?: boolean;
   providerRows?: Row[];
   qodiaIds?: string[] | ((id: string) => boolean);
@@ -176,6 +178,7 @@ function fixture(rows: Row[] = [contract()], options: FixtureOptions = {}) {
 
   const handler: Handler = createContractLifecycleSweepHandler({
     corsHeaders: { "Access-Control-Allow-Origin": "*" },
+    isQodiaAutoCancelEnabled: () => options.autoCancelEnabled ?? false,
     authenticateCron: authenticateCronRequest,
     isServiceRole: (req) => (req.headers.get("Authorization") ?? "") === `Bearer ${SERVICE_KEY}`,
     requireAdmin: async () => options.adminAuth ? { userId: "admin-1" } : new Response("Forbidden", { status: 403 }),
@@ -297,13 +300,50 @@ describe("Managed cron authentication", () => {
 });
 
 describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", () => {
-  it("calls qodia-cancel-subscription strictly after FiBu -> customer_events -> beendet and sends no alert on success", async () => {
+  it("enables live cancellation only for the exact opt-in value", () => {
+    expect(parseQodiaAutoCancelEnabled("true")).toBe(true);
+    for (const value of [undefined, "", "false", "TRUE", "1", " true "]) {
+      expect(parseQodiaAutoCancelEnabled(value)).toBe(false);
+    }
+  });
+
+  it("keeps FiBu/history/status live with the flag off but makes no Qodia call, status write, retry or alert", async () => {
     clock();
-    const f = fixture([contract("q1")]);
+    const f = fixture(
+      [
+        contract("off-ending", "2026-11-29", "aktiv", "HFX GOÄ"),
+        contract("off-retry", "2026-11-20", "beendet", "HFX GOÄ"),
+      ],
+      {
+        providerRows: [
+          { contract_id: "off-retry", provider: "qodia", qodia_deactivation_status: "failed" },
+        ],
+      },
+    );
     const res = await f.handler(request());
     const body = await res.json();
     expect(res.status).toBe(200);
-    expect(body).toMatchObject({ ended: 1, failed: 0, qodia: { attempted: 1, sent: 1, failed: 0, not_applicable: 0, alert_mail_sent: false } });
+    expect(body).toMatchObject({
+      ended: 1,
+      failed: 0,
+      fibu_created: 1,
+      customer_events_created: 1,
+      qodia: { enabled: false, skipped_disabled: 1, attempted: 0, retried: 0, sent: 0, failed: 0, alert_mail_sent: false },
+    });
+    expect(f.tables.contracts.find((row) => row.id === "off-ending")?.status).toBe("beendet");
+    expect(f.invokeCancelSubscription).not.toHaveBeenCalled();
+    expect(f.sendAlertMail).not.toHaveBeenCalled();
+    expect(f.writes.filter((write) => write.table === "contract_provider_status")).toHaveLength(0);
+    expect(f.tables.contract_provider_status[0]?.qodia_deactivation_status).toBe("failed");
+  });
+
+  it("calls qodia-cancel-subscription strictly after FiBu -> customer_events -> beendet and sends no alert on success", async () => {
+    clock();
+    const f = fixture([contract("q1")], { autoCancelEnabled: true });
+    const res = await f.handler(request());
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({ ended: 1, failed: 0, qodia: { enabled: true, attempted: 1, sent: 1, failed: 0, not_applicable: 0, alert_mail_sent: false } });
     expect(f.callOrder).toEqual([
       "fibu_events:insert",
       "customer_events:insert",
@@ -319,6 +359,7 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
   it("never rolls back beendet when Qodia cancel fails, persists failed on transport error, and sends alert mail", async () => {
     clock();
     const f = fixture([contract("q-fail")], {
+      autoCancelEnabled: true,
       cancelImpl: async () => { throw new Error("Qodia Gateway 502"); },
     });
     const res = await f.handler(request());
@@ -351,6 +392,7 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
         contract("r-active-failed", "2026-12-31", "aktiv"),
       ],
       {
+        autoCancelEnabled: true,
         providerRows: [
           { contract_id: "r-pending", provider: "qodia", qodia_deactivation_status: "pending" },
           { contract_id: "r-failed", provider: "qodia", qodia_deactivation_status: "failed", qodia_deactivation_error: "Timeout" },
@@ -372,6 +414,7 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
   it("does not retry a contract twice in the same sweep when Phase 1 already failed", async () => {
     clock();
     const f = fixture([contract("same-run")], {
+      autoCancelEnabled: true,
       cancelImpl: async ({ contractId }, tables) => {
         const row = tables.contract_provider_status.find((r) => r.contract_id === contractId);
         if (row) {
@@ -407,6 +450,7 @@ describe("Phase B Step C: Qodia deactivation, retry, gate, alerts and dryRun", (
     expect(body).toMatchObject({
       success: true,
       dryRun: true,
+      auto_cancel_enabled: false,
       providerCalled: false,
       statusWrite: false,
       alert_mail_sent: false,
