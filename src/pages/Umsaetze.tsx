@@ -67,6 +67,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { useToast } from "@/hooks/use-toast";
 import { useUserRole } from "@/hooks/useUserRole";
 import { supabase } from "@/lib/supabaseClient";
+import { UmsatzMonthlyMailSection } from "@/components/umsatz/UmsatzMonthlyMailSection";
 import { downloadUmsatzExcel } from "@/lib/umsatzExcelExport";
 import {
   aggregateUmsatzRows,
@@ -185,7 +186,7 @@ function MetricCard({
 
 export default function Umsaetze() {
   const { toast } = useToast();
-  const { role, isLoading: roleLoading } = useUserRole();
+  const { role, isAdmin, isLoading: roleLoading } = useUserRole();
   const initialYear = useMemo(() => getUmsatzPeriodRange("year"), []);
   const [periodMode, setPeriodMode] = useState<UmsatzPeriodMode>("year");
   const [from, setFrom] = useState(initialYear.from);
@@ -673,6 +674,8 @@ export default function Umsaetze() {
             <Loader2 className="h-4 w-4 animate-spin" />Aktuelle Umsatzdaten werden geladen …
           </div>
         )}
+
+        {isAdmin && <UmsatzMonthlyMailSection isAdmin={isAdmin} />}
 
         <Dialog open={selectedSummary !== null} onOpenChange={(open) => { if (!open) setSelectedSummary(null); }}>
           <DialogContent className="max-h-[90vh] max-w-6xl overflow-y-auto">

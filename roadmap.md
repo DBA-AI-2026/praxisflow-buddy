@@ -99,3 +99,11 @@
 - [x] Gemeinsames reines Berichtsmodul und ExcelJS-Export mit zwei Blättern, Zahlen-/Datumsformaten und aktuellem Filterstand ergänzen.
 - [x] `/umsaetze` für user/regional_lead/sales_lead/fibu/admin freigeben; sales_partner entfernen und Rollenübersicht angleichen.
 - [x] 536 Regressionstests, Excel-Gegenprobe und Browser-Oberflächentest mit RPC-Fixtures; Admin-Sollsummen 2026 und Excel-Summen stimmen. Commit, Publish/GitHub-Sync und STOPP.
+
+# Auftrag D — Schritt 3b (Monats-Mail, Zeitplan, Admin-Bereich)
+
+- [x] Excel-Schreiblogik nach `supabase/functions/_shared/umsatzExcelWriter.ts` verlagert (`src/lib/umsatzExcelExport.ts` dünner Einstieg).
+- [x] Edge Function `umsatz-monthly-report` (`index.ts` + `handler.ts`) mit Berlin-Zeitfenster (5., 07:xx), atomarer `auto`-Reservierung, wörtlichem Mailtext, Base64-XLSX und Admin-Vorschau ausschließlich an den Aufrufer.
+- [x] Zwei Managed HTTP Schedules (`0 5 5 * *` und `0 6 5 * *` UTC, Body `{"trigger":"cron"}`) auf `umsatz-monthly-report` angelegt.
+- [x] Admin-Bereich „Monats-Mail“ auf `/umsaetze` mit Empfängerpflege, Versandverlauf inkl. deutlicher Fehlerhervorhebung und „Vorschau an mich senden“.
+- [x] Offline-Tests grün, keine echte Mail an die Empfängerliste, bestehende Functions/Migrationen/RPCs unverändert.
