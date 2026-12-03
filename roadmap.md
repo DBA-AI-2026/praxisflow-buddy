@@ -1,3 +1,9 @@
+# Kündigungsmanagement Phase B — Schritt B (nur neue Function)
+
+- [ ] Neue `qodia-cancel-subscription`: Admin/Service-Role-Zugang, exakter HFX-Namenslookup, Produkt-Gate, dryRun/verify und Service-Role-Statusschreibung.
+- [ ] Reale Handler-Tests für Dubletten, unvollständige Pagination, Mapping, fehlenden Key, Timeout und schreibfreie Modi; bestehende Qodia-/Sweep-Pfade unverändert.
+- [ ] Nur neue Function für die ausdrücklich freigegebenen Abnahmeaufrufe bereitstellen; Dry-Run-Ziel nach Nutzerantwort, verify gegen I01130/I01216 ohne Statusschreibung. Kein Sweep, keine automatische Aktivierung, kein Publish.
+
 # Kündigungsmanagement Phase B — Schritt A (nur DB)
 
 - [x] Vier fehlende Felder und bestehende Qodia-Zeilen für I01130/I01216 prüfen; kein belegtes Karl-Abmeldedatum, freigegebener Ersatztermin 02.12.2026.
