@@ -1793,6 +1793,8 @@ export type Database = {
           positions: NonNullable<Json>
           rechnungs_email: string | null
           refund_reference: string | null
+          refund_waived_at: string | null
+          refund_waived_reason: string | null
           refunded_at: string | null
           retry_attempted_at: string | null
           revenue_id: string | null
@@ -1831,6 +1833,8 @@ export type Database = {
           positions?: NonNullable<Json>
           rechnungs_email?: string | null
           refund_reference?: string | null
+          refund_waived_at?: string | null
+          refund_waived_reason?: string | null
           refunded_at?: string | null
           retry_attempted_at?: string | null
           revenue_id?: string | null
@@ -1868,6 +1872,8 @@ export type Database = {
           positions?: NonNullable<Json>
           rechnungs_email?: string | null
           refund_reference?: string | null
+          refund_waived_at?: string | null
+          refund_waived_reason?: string | null
           refunded_at?: string | null
           retry_attempted_at?: string | null
           revenue_id?: string | null
@@ -3739,9 +3745,14 @@ export type Database = {
         }
         Returns: boolean
       }
+      invoice_refund_open: { Args: { p_invoice_id: string }; Returns: boolean }
       is_current_agb_path: { Args: { p_path: string }; Returns: boolean }
       is_in_regional_lead_team: {
         Args: { _regional_lead_id: string; _user_id: string }
+        Returns: boolean
+      }
+      is_test_customer: {
+        Args: { p_customer_number: string }
         Returns: boolean
       }
       is_tippgeber_of: {
@@ -3797,6 +3808,10 @@ export type Database = {
           p_full_name: string
           p_message?: string
         }
+        Returns: Json
+      }
+      waive_invoice_refund: {
+        Args: { p_invoice_id: string; p_reason: string }
         Returns: Json
       }
     }

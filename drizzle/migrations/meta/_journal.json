@@ -274,6 +274,13 @@
       "when": 1796302844816,
       "tag": "0038_umsatz_report_system_rpcs_and_dispatches",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796382171834,
+      "tag": "0039_test_customer_helper_and_refund_waiver",
+      "breakpoints": true
     }
   ]
 }
