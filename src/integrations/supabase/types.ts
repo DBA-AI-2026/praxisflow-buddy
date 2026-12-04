@@ -1573,6 +1573,114 @@ export type Database = {
         }
         Relationships: []
       }
+      hubspot_sync_calls: {
+        Row: {
+          called_at: string
+          conversion_id: string
+          id: number
+        }
+        ComputedFields: never
+        Insert: {
+          called_at?: string
+          conversion_id: string
+          id?: number
+        }
+        Update: {
+          called_at?: string
+          conversion_id?: string
+          id?: number
+        }
+        Relationships: []
+      }
+      hubspot_sync_log: {
+        Row: {
+          attempts: number
+          conversion_id: string
+          created_at: string
+          email: string | null
+          form_id: string
+          hfx_customer_number: string | null
+          last_attempt_at: string | null
+          last_error: string | null
+          last_http_status: number | null
+          next_attempt_at: string | null
+          page_url: string | null
+          payload: NonNullable<Json>
+          praxis_name: string | null
+          sent_at: string | null
+          status: string
+          submitted_at: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempts?: number
+          conversion_id: string
+          created_at?: string
+          email?: string | null
+          form_id: string
+          hfx_customer_number?: string | null
+          last_attempt_at?: string | null
+          last_error?: string | null
+          last_http_status?: number | null
+          next_attempt_at?: string | null
+          page_url?: string | null
+          payload: NonNullable<Json>
+          praxis_name?: string | null
+          sent_at?: string | null
+          status: string
+          submitted_at: string
+          updated_at?: string
+        }
+        Update: {
+          attempts?: number
+          conversion_id?: string
+          created_at?: string
+          email?: string | null
+          form_id?: string
+          hfx_customer_number?: string | null
+          last_attempt_at?: string | null
+          last_error?: string | null
+          last_http_status?: number | null
+          next_attempt_at?: string | null
+          page_url?: string | null
+          payload?: NonNullable<Json>
+          praxis_name?: string | null
+          sent_at?: string | null
+          status?: string
+          submitted_at?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      hubspot_sync_settings: {
+        Row: {
+          id: number
+          last_run_at: string | null
+          last_run_error: string | null
+          last_run_ok: boolean | null
+          mode: string
+          sync_start_at: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          id?: number
+          last_run_at?: string | null
+          last_run_error?: string | null
+          last_run_ok?: boolean | null
+          mode?: string
+          sync_start_at?: string | null
+        }
+        Update: {
+          id?: number
+          last_run_at?: string | null
+          last_run_error?: string | null
+          last_run_ok?: boolean | null
+          mode?: string
+          sync_start_at?: string | null
+        }
+        Relationships: []
+      }
       integration_settings: {
         Row: {
           api_key_encrypted: string | null

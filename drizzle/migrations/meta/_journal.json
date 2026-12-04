@@ -281,6 +281,13 @@
       "when": 1796382171834,
       "tag": "0039_test_customer_helper_and_refund_waiver",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796384496183,
+      "tag": "0040_hubspot_goae_sync_tables",
+      "breakpoints": true
     }
   ]
 }
