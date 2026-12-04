@@ -38,6 +38,7 @@ export const routePermissions: RoutePermission[] = [
   { path: "/kalender", allowedRoles: ["sales_lead", "regional_lead", "admin"] },
   { path: "/export", allowedRoles: ["sales_lead", "admin"] },
   { path: "/integrationen", allowedRoles: ["admin"] },
+  { path: "/admin/hubspot-sync", allowedRoles: ["admin"] },
 
   // Vertrieb routes (Vertragsdetail kontextbezogen, kein Nav-Eintrag)
   { path: "/vertrieb/vertriebler", allowedRoles: ["sales_lead", "regional_lead", "admin"] },

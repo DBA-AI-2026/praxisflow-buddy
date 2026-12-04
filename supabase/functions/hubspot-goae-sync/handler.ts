@@ -348,6 +348,7 @@ export async function executeSyncRun(
   const runStartedAt = nowFn();
   const admin = existingAdmin ?? deps.createAdminClient();
 
+  try {
   // 1. Einstellungen lesen
   const { data: settings, error: settingsErr } = await admin
     .from("hubspot_sync_settings")
@@ -569,6 +570,32 @@ export async function executeSyncRun(
     duplicates: duplicateCount,
     throttled: throttledCount,
   };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : "Unbekannter Fehler beim Durchlauf";
+    const safeError = rawMsg
+      .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[redacted]")
+      .slice(0, 500);
+    try {
+      await admin
+        .from("hubspot_sync_settings")
+        .update({
+          last_run_at: new Date(nowFn()).toISOString(),
+          last_run_ok: false,
+          last_run_error: safeError,
+        })
+        .eq("id", 1);
+    } catch {
+      console.error("[hubspot-goae-sync] settings_error_update_failed", {
+        trigger,
+        status: "error",
+      });
+    }
+    console.error("[hubspot-goae-sync] sync_run_failed", {
+      trigger,
+      status: "error",
+    });
+    throw err;
+  }
 }
 
 async function executeSendNow(
@@ -651,10 +678,9 @@ export function createHubspotGoaeSyncHandler(deps: HubspotGoaeSyncDeps) {
     const cronAuthFailure = deps.authenticateCron(req);
     if (cronAuthFailure === null) {
       deps.waitUntil(
-        executeSyncRun(deps, "cron").catch((err) => {
+        executeSyncRun(deps, "cron").catch(() => {
           console.error("[hubspot-goae-sync] cron_run_unhandled", {
             status: "error",
-            message: err instanceof Error ? err.message : String(err),
           });
         }),
       );

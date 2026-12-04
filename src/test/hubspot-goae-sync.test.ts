@@ -645,4 +645,40 @@ describe("hubspot-goae-sync handler", () => {
     expect(db.settings.mode).toBe("testlauf");
     expect(db.settings.sync_start_at).toBe("2026-12-04T12:00:00.000Z");
   });
+
+  it("Catch in executeSyncRun writes last_run_at, last_run_ok=false and sanitized 500-char last_run_error (Cron and Portal)", async () => {
+    const longErr = `DB-Fehler bei arzt@praxis.de: ${"E".repeat(600)}`;
+    const nowMs = Date.parse("2026-12-04T12:30:00.000Z");
+    const { db, handler, waitUntilPromises } = setup({
+      now: () => nowMs,
+      authenticateCron: () => null,
+      createAdminClient: () => {
+        const realAdmin = createMockAdminClient(db);
+        return {
+          from: (table: "hubspot_sync_settings" | "hubspot_sync_log" | "hubspot_sync_calls") => {
+            if (table === "hubspot_sync_log") {
+              return {
+                select: () => ({
+                  eq: () => ({
+                    lt: () => Promise.resolve({ data: null, error: { message: longErr } }),
+                  }),
+                }),
+              };
+            }
+            return realAdmin.from(table);
+          },
+        };
+      },
+    });
+
+    const cronRes = await handler(new Request("https://example.test", { method: "POST" }));
+    expect(cronRes.status).toBe(202);
+    await Promise.all(waitUntilPromises);
+
+    expect(db.settings.last_run_at).toBe("2026-12-04T12:30:00.000Z");
+    expect(db.settings.last_run_ok).toBe(false);
+    expect(db.settings.last_run_error?.length).toBeLessThanOrEqual(500);
+    expect(db.settings.last_run_error).not.toContain("arzt@praxis.de");
+    expect(db.settings.last_run_error).toContain("[redacted]");
+  });
 });

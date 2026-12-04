@@ -26,6 +26,7 @@ import {
   ChevronUp,
   User,
   AlertTriangle,
+  RefreshCw,
 } from "lucide-react";
 import logo from "@/assets/fuchs-bildmarke.png";
 import { useState } from "react";
@@ -85,6 +86,7 @@ const verwaltungNav: NavItem[] = [
   { name: "E-Mail-Einstellungen", href: "/admin/email-settings", icon: Mail },
   { name: "E-Mail-Vorschau", href: "/admin/email-preview", icon: Eye },
   { name: "Integrationen", href: "/integrationen", icon: Plug },
+  { name: "HubSpot-Abgleich", href: "/admin/hubspot-sync", icon: RefreshCw },
   { name: "Einstellungen", href: "/admin/settings", icon: Settings },
   { name: "FiBu-Reconciliation", href: "/admin/fibu-reconciliation", icon: FileDown },
   { name: "Systemdokumentation", href: "/admin/documentation", icon: BookMarked },
