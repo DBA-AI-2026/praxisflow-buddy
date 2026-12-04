@@ -205,6 +205,98 @@ export function ManualRefundDialog({
   );
 }
 
+export interface OpenRefundCandidate {
+  id: string;
+  status: string;
+  document_type?: string | null;
+  refunded_at?: string | null;
+  refund_waived_at?: string | null;
+}
+
+/**
+ * SYNCHRONIZE mit public.invoice_refund_open(uuid) (Migration 0039):
+ * status = 'storniert' AND document_type <> 'stornorechnung' AND refunded_at IS NULL
+ * AND refund_waived_at IS NULL AND Zahlungsnachweis (paidInvoiceIds).
+ */
+export function isOpenRefundInvoice(
+  inv: OpenRefundCandidate,
+  paidInvoiceIds: ReadonlySet<string>,
+): boolean {
+  return (
+    inv.status === "storniert" &&
+    inv.document_type !== "stornorechnung" &&
+    !inv.refunded_at &&
+    !inv.refund_waived_at &&
+    paidInvoiceIds.has(inv.id)
+  );
+}
+
+interface WaiveRefundDialogProps {
+  invoice: {
+    id: string;
+    invoice_number: string;
+    customer_name: string;
+    gross_amount: number;
+  } | null;
+  submitting: boolean;
+  onClose: () => void;
+  onConfirm: (invoiceId: string, reason: string) => void;
+}
+
+export function WaiveRefundDialog({
+  invoice,
+  submitting,
+  onClose,
+  onConfirm,
+}: WaiveRefundDialogProps) {
+  const [reason, setReason] = useState("");
+
+  useEffect(() => {
+    if (invoice) setReason("");
+  }, [invoice?.id]);
+
+  return (
+    <Dialog open={!!invoice} onOpenChange={(open) => { if (!open && !submitting) onClose(); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Verzicht auf Erstattung vermerken</DialogTitle>
+          <DialogDescription>
+            Rechnung {invoice?.invoice_number}: Der Vermerk ist endgültig und nicht änderbar.
+          </DialogDescription>
+        </DialogHeader>
+        {invoice && (
+          <div className="space-y-4 py-2 text-sm">
+            <div className="rounded-md bg-muted/50 p-3 space-y-1">
+              <div><span className="text-muted-foreground">Kunde:</span> <strong>{invoice.customer_name}</strong></div>
+              <div><span className="text-muted-foreground">Bruttobetrag:</span> <strong>{Math.abs(Number(invoice.gross_amount)).toFixed(2)} €</strong></div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="waive-refund-reason">Begründung *</Label>
+              <Textarea
+                id="waive-refund-reason"
+                rows={3}
+                placeholder="z. B. Zahler verzichtet auf Erstattung..."
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                disabled={submitting}
+              />
+            </div>
+          </div>
+        )}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={submitting}>Abbrechen</Button>
+          <Button
+            disabled={submitting || !reason.trim() || !invoice}
+            onClick={() => invoice && onConfirm(invoice.id, reason.trim())}
+          >
+            {submitting ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Speichere…</> : "Verzicht vermerken"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 interface CorrectRefundDateDialogProps {
   invoice: {
     id: string;

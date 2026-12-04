@@ -1,3 +1,5 @@
+import { isTestCustomer } from "./testCustomers.ts";
+
 export interface CommissionPayoutDetailRow {
   id: string;
   sales_partner_id: string;
@@ -82,8 +84,7 @@ const TRIGGER_LABELS: Record<string, string> = {
 const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
 
 export function isTestClusterCustomer(customerNumber?: string | null): boolean {
-  if (!customerNumber) return false;
-  return customerNumber.trim().toUpperCase().startsWith("HFX-I01070");
+  return isTestCustomer(customerNumber);
 }
 
 export function isNachzahlungRow(row: Pick<CommissionPayoutDetailRow, "commission_rule_version">): boolean {

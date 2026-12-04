@@ -75,11 +75,13 @@ import {
   SKR03_ACCOUNT_MAP,
   NON_BOOKABLE_EVENT_TYPES,
   EVENT_TYPE_LABELS,
+  berlinMidnightToUtcIso,
   buildFibuCsvRows,
   buildRevenueCsvRows,
   findUncontieredEventTypes,
   isExportableFibuEvent,
   isStornoEvent,
+  nextDayIso,
   resolveBaseReferenceId,
   summarizeRevenueEvents,
   type InvoiceMetadata,
@@ -497,8 +499,8 @@ export default function Buchhaltung() {
         .from("fibu_events")
         .select("*")
         .in("event_type", [...REVENUE_EVENT_TYPES])
-        .gte("occurred_at", effectiveFrom)
-        .lte("occurred_at", effectiveTo + "T23:59:59.999Z")
+        .gte("occurred_at", berlinMidnightToUtcIso(effectiveFrom))
+        .lt("occurred_at", berlinMidnightToUtcIso(nextDayIso(effectiveTo)))
         .order("occurred_at", { ascending: false });
       if (error) throw error;
       const events = (data as FibuEvent[]) || [];
@@ -610,8 +612,8 @@ export default function Buchhaltung() {
       let q = (supabase as any)
         .from("fibu_events")
         .select("*")
-        .gte("occurred_at", effectiveFrom)
-        .lte("occurred_at", effectiveTo + "T23:59:59")
+        .gte("occurred_at", berlinMidnightToUtcIso(effectiveFrom))
+        .lt("occurred_at", berlinMidnightToUtcIso(nextDayIso(effectiveTo)))
         .order("occurred_at", { ascending: false });
       if (fibuEventTypeFilter !== "all") q = q.eq("event_type", fibuEventTypeFilter);
       if (fibuStatusFilter !== "all") q = q.eq("status", fibuStatusFilter);

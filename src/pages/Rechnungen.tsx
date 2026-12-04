@@ -80,6 +80,8 @@ import {
   CancelInvoiceDialog,
   CorrectRefundDateDialog,
   ManualRefundDialog,
+  WaiveRefundDialog,
+  isOpenRefundInvoice,
   type BackfillPreviewData,
 } from "@/components/rechnungen/InvoiceStornoDialogs";
 
@@ -116,6 +118,8 @@ interface Invoice {
   storno_reason?: string | null;
   refunded_at?: string | null;
   refund_reference?: string | null;
+  refund_waived_at?: string | null;
+  refund_waived_reason?: string | null;
   stripe_invoice_id?: string | null;
   // joined from contracts - always Stripe
   payment_method?: "stripe" | null;
@@ -222,6 +226,8 @@ export default function Rechnungen() {
   const [cancelling, setCancelling] = useState(false);
   const [manualRefundTarget, setManualRefundTarget] = useState<Invoice | null>(null);
   const [savingRefund, setSavingRefund] = useState(false);
+  const [waiveRefundTarget, setWaiveRefundTarget] = useState<Invoice | null>(null);
+  const [savingWaiver, setSavingWaiver] = useState(false);
   const [correctRefundTarget, setCorrectRefundTarget] = useState<Invoice | null>(null);
   const [correctingRefund, setCorrectingRefund] = useState(false);
   const [showBackfillDialog, setShowBackfillDialog] = useState(false);
@@ -664,6 +670,38 @@ export default function Rechnungen() {
     }
   };
 
+  const handleWaiveRefund = async (invoiceId: string, reason: string) => {
+    if (!isAdmin) return;
+    setSavingWaiver(true);
+    try {
+      const { data, error } = await supabase.rpc("waive_invoice_refund", {
+        p_invoice_id: invoiceId,
+        p_reason: reason,
+      });
+      if (error) throw error;
+      const result = data as { refund_waived_at?: string; refund_waived_reason?: string } | null;
+      toast({ title: "Verzicht vermerkt", description: "Der Verzicht auf Erstattung wurde endgültig gespeichert." });
+      setWaiveRefundTarget(null);
+      await fetchInvoices();
+      if (showDetail?.id === invoiceId) {
+        setShowDetail((prev) =>
+          prev
+            ? {
+                ...prev,
+                refund_waived_at: result?.refund_waived_at ?? new Date().toISOString(),
+                refund_waived_reason: result?.refund_waived_reason ?? reason,
+              }
+            : null,
+        );
+        fetchStatusLog(invoiceId);
+      }
+    } catch (e: unknown) {
+      toast({ title: "Speichern fehlgeschlagen", description: formatInvoiceDbError(e), variant: "destructive" });
+    } finally {
+      setSavingWaiver(false);
+    }
+  };
+
   const handleCorrectRefundDate = async (invoiceId: string, newDate: string, reason: string) => {
     if (!isAdmin) return;
     setCorrectingRefund(true);
@@ -744,13 +782,8 @@ export default function Rechnungen() {
   const missingStornoCount = invoices.filter(
     (inv) => inv.status === "storniert" && inv.document_type !== "stornorechnung" && !stornoByOriginalId.has(inv.id),
   ).length;
-  const openRefundInvoices = invoices.filter(
-    (inv) =>
-      inv.status === "storniert" &&
-      inv.document_type !== "stornorechnung" &&
-      !inv.refunded_at &&
-      paidInvoiceIds.has(inv.id),
-  );
+  // SYNCHRONIZE mit public.invoice_refund_open (Migration 0039)
+  const openRefundInvoices = invoices.filter((inv) => isOpenRefundInvoice(inv, paidInvoiceIds));
 
   const filtered = invoices.filter((inv) =>
     (!statusParam || inv.status === statusParam) &&
@@ -1031,7 +1064,8 @@ export default function Rechnungen() {
                       const linkedOriginal = isStorno && inv.cancels_invoice_id ? invoiceById.get(inv.cancels_invoice_id) : undefined;
                       const linkedStorno = !isStorno ? stornoByOriginalId.get(inv.id) : undefined;
                       const isMissingRefundDate = !isStorno && Boolean(inv.refund_reference) && !inv.refunded_at;
-                      const isOpenRefund = !isStorno && inv.status === "storniert" && !inv.refunded_at && !inv.refund_reference && paidInvoiceIds.has(inv.id);
+                      // SYNCHRONIZE mit public.invoice_refund_open (Migration 0039)
+                      const isOpenRefund = isOpenRefundInvoice(inv, paidInvoiceIds) && !inv.refund_reference;
                       return (
                         <TableRow key={inv.id}>
                           <TableCell className="font-mono font-medium">
@@ -1066,6 +1100,11 @@ export default function Rechnungen() {
                               {isOpenRefund && (
                                 <Badge variant="destructive" className="text-[10px]">
                                   Erstattung offen, per Überweisung nötig
+                                </Badge>
+                              )}
+                              {!isStorno && inv.refund_waived_at && (
+                                <Badge variant="secondary" className="text-[10px]">
+                                  Keine Erstattung (Verzicht)
                                 </Badge>
                               )}
                               {isMissingRefundDate && (
@@ -1380,13 +1419,24 @@ export default function Rechnungen() {
                             </TableCell>
                             {isAdmin && (
                               <TableCell className="text-right">
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => setManualRefundTarget(inv)}
-                                >
-                                  Erstattung außerhalb von Stripe vermerken
-                                </Button>
+                                <div className="flex justify-end gap-2 flex-wrap">
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setManualRefundTarget(inv)}
+                                  >
+                                    Erstattung außerhalb von Stripe vermerken
+                                  </Button>
+                                  {!inv.refund_reference && (
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => setWaiveRefundTarget(inv)}
+                                    >
+                                      Verzicht vermerken
+                                    </Button>
+                                  )}
+                                </div>
                               </TableCell>
                             )}
                           </TableRow>
@@ -1638,12 +1688,15 @@ export default function Rechnungen() {
                   {showDetail.document_type === "stornorechnung" && (
                     <Badge variant="outline">Stornorechnung</Badge>
                   )}
-                  {showDetail.status === "storniert" && showDetail.document_type !== "stornorechnung" && !showDetail.refunded_at && paidInvoiceIds.has(showDetail.id) && (
+                  {isOpenRefundInvoice(showDetail, paidInvoiceIds) && (
                     showDetail.refund_reference ? (
                       <Badge variant="secondary">Erstattungsdatum prüfen</Badge>
                     ) : (
                       <Badge variant="destructive">Erstattung offen, per Überweisung nötig</Badge>
                     )
+                  )}
+                  {showDetail.document_type !== "stornorechnung" && showDetail.refund_waived_at && (
+                    <Badge variant="secondary">Keine Erstattung (Verzicht)</Badge>
                   )}
                   {showDetail.document_type !== "stornorechnung" && Boolean(showDetail.refund_reference) && !showDetail.refunded_at && !(showDetail.status === "storniert" && paidInvoiceIds.has(showDetail.id)) && (
                     <Badge variant="secondary">Erstattungsdatum prüfen</Badge>
@@ -1673,7 +1726,7 @@ export default function Rechnungen() {
                       Stornieren
                     </Button>
                   )}
-                  {isAdmin && showDetail.status === "storniert" && showDetail.document_type !== "stornorechnung" && !showDetail.refunded_at && (
+                  {isAdmin && showDetail.status === "storniert" && showDetail.document_type !== "stornorechnung" && !showDetail.refunded_at && !showDetail.refund_waived_at && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -1682,6 +1735,16 @@ export default function Rechnungen() {
                     >
                       <Banknote className="h-4 w-4" />
                       Erstattung außerhalb von Stripe vermerken
+                    </Button>
+                  )}
+                  {isAdmin && isOpenRefundInvoice(showDetail, paidInvoiceIds) && !showDetail.refund_reference && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setWaiveRefundTarget(showDetail)}
+                      className="gap-1.5"
+                    >
+                      Verzicht vermerken
                     </Button>
                   )}
                   {isAdmin && showDetail.document_type !== "stornorechnung" && Boolean(showDetail.refunded_at) && (
@@ -1702,7 +1765,7 @@ export default function Rechnungen() {
               {(() => {
                 const linkedOrig = showDetail.cancels_invoice_id ? invoiceById.get(showDetail.cancels_invoice_id) : undefined;
                 const linkedStorno = showDetail.document_type !== "stornorechnung" ? stornoByOriginalId.get(showDetail.id) : undefined;
-                if (!linkedOrig && !linkedStorno && !showDetail.storno_reason && !showDetail.refunded_at && !showDetail.refund_reference) return null;
+                if (!linkedOrig && !linkedStorno && !showDetail.storno_reason && !showDetail.refunded_at && !showDetail.refund_reference && !showDetail.refund_waived_at) return null;
                 return (
                   <div className="rounded-md border bg-muted/30 p-3 text-sm space-y-1.5">
                     {linkedOrig && (
@@ -1737,6 +1800,14 @@ export default function Rechnungen() {
                       <div>
                         <span className="text-muted-foreground">Erstattungsdatum prüfen: </span>
                         <span>{showDetail.refund_reference}</span>
+                      </div>
+                    )}
+                    {showDetail.refund_waived_at && (
+                      <div>
+                        <span className="text-muted-foreground">
+                          Keine Erstattung (Verzicht) am {new Date(showDetail.refund_waived_at).toLocaleDateString("de-DE")}:{" "}
+                        </span>
+                        <span>{showDetail.refund_waived_reason || "–"}</span>
                       </div>
                     )}
                   </div>
@@ -1944,6 +2015,12 @@ export default function Rechnungen() {
         submitting={savingRefund}
         onClose={() => setManualRefundTarget(null)}
         onConfirm={handleRecordManualRefund}
+      />
+      <WaiveRefundDialog
+        invoice={isAdmin ? waiveRefundTarget : null}
+        submitting={savingWaiver}
+        onClose={() => setWaiveRefundTarget(null)}
+        onConfirm={handleWaiveRefund}
       />
       <CorrectRefundDateDialog
         invoice={isAdmin ? correctRefundTarget : null}

@@ -12,11 +12,12 @@
 //   - sales_partner: nur eigene (sales_partner_id = uid)
 //   - andere: 403
 //
-// Ausschluss: HFX-I01070% (Peter-Test-Cluster) und TEST-HARNESS%.
+// Ausschluss: zentrale Testkunden-Erkennung via _shared/testCustomers.ts (isTestCustomer).
 
 import { requireActiveRole } from "../_shared/auth.ts";
 import { computeEffectiveUsageNet } from "../_shared/freeQuota.ts";
 import { isCarrierContract, isGoaeProduct } from "../_shared/multiLocation.ts";
+import { isTestCustomer } from "../_shared/testCustomers.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -53,9 +54,7 @@ Deno.serve(async (req) => {
       .from("contracts")
       .select("id, hfx_customer_number, customer_name, praxis, product_name, sales_partner_id, sales_partner_name, customer_id, start_date, status, tippgeber_id")
       .eq("status", "aktiv")
-      .not("sales_partner_id", "is", null)
-      .not("hfx_customer_number", "ilike", "HFX-I01070%")
-      .not("hfx_customer_number", "ilike", "TEST-HARNESS%");
+      .not("sales_partner_id", "is", null);
 
     // Sichtbarkeits-Matrix (serverseitig, NICHT auf Frontend vertrauen):
     //   admin / sales_lead → alle
@@ -97,7 +96,9 @@ Deno.serve(async (req) => {
     if (cErr) throw cErr;
 
     const today = new Date();
-    const goae = (candidates ?? []).filter((c: any) => isGoaeProduct(c.product_name));
+    const goae = (candidates ?? []).filter(
+      (c: any) => !isTestCustomer(c.hfx_customer_number) && isGoaeProduct(c.product_name),
+    );
     if (goae.length === 0) {
       return new Response(JSON.stringify({ contracts: [] }), {
         status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
